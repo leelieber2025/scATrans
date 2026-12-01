@@ -281,7 +281,7 @@ do not take `ax=`.
 | Parameter | Applies to | Notes |
 |-----------|-----------|-------|
 | `style` | `volcano_plot` | `"auto"` (default; colors by `unspliced_excess_residual` when present), `"ggvolcano"` (3-color classic), `"gradual"` (FDR gradient) |
-| `context` | major plotters | `"notebook"` defaults vs `"paper"` (larger figsize/fonts, dpi=300); aliases include `"print"` / `"publication"` |
+| `context` | major plotters | `"notebook"` defaults vs `"science"` (3.5×2.8 in, 8 pt, dpi=300), `"cns"` (3.5×3.0 in, dpi=300), and `"paper"` (7.2×5.4 in, dpi=300); aliases include `"aaas"` / `"print"` / `"publication"` |
 | `x` / `size_by` / `color_by` | `enrich_dotplot`, `enrich_barplot` | `x="GeneRatio"` (ORA) or `"NES"` (GSEA, auto-detected); `color_by` defaults to adjusted p-value |
 | `show_terms` | `enrich_dotplot`, `compare_dotplot` | `int` (top N), `"auto"` (significance + count heuristic), or an explicit term list |
 | `top_n` / `label_genes` / `label_repel` | `comet_plot`, `volcano_plot` | control auto-labeling; `label_genes=[...]` adds manual labels; `label_repel=False` skips adjustText |
@@ -353,6 +353,7 @@ dependency).
    pl.velocity_phase_portraits
    pl.gamma_shrinkage_plot
    pl.set_style
+   pl.set_science_style
    pl.set_nature_style
    pl.style_context
    pl.set_vector_friendly

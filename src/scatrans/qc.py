@@ -2,8 +2,17 @@ from __future__ import annotations
 
 import logging
 
+import numpy as np
+from scipy import sparse
+
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
+
+
+def _safe_matrix_nansum(mat) -> float:
+    if sparse.issparse(mat):
+        return float(np.nansum(mat.data))
+    return float(np.nansum(np.asarray(mat)))
 
 
 def unspliced_global(adata, spliced_key="spliced", unspliced_key="unspliced", warn_threshold=0.5):
@@ -18,13 +27,12 @@ def unspliced_global(adata, spliced_key="spliced", unspliced_key="unspliced", wa
     S = adata.layers[spliced_key]
     U = adata.layers[unspliced_key]
 
-    # Both numpy arrays and scipy sparse matrices support .sum(); no need for the branch.
-    sum_s = float(S.sum())
-    sum_u = float(U.sum())
+    sum_s = _safe_matrix_nansum(S)
+    sum_u = _safe_matrix_nansum(U)
 
     total = sum_s + sum_u
-    if total == 0:
-        logger.warning("Total counts in spliced and unspliced layers are zero.")
+    if not np.isfinite(total) or total <= 0:
+        logger.warning("Total counts in spliced and unspliced layers are zero or non-finite.")
         return 0.0
 
     unspliced_ratio = sum_u / total
@@ -62,7 +70,7 @@ def _reliability_from_unspliced_fraction(
     """
     if not (low_floor < low_ok <= high_ok < high_ceil):
         raise ValueError("require low_floor < low_ok <= high_ok < high_ceil")
-    if f <= low_floor or f >= high_ceil:
+    if not np.isfinite(f) or f <= low_floor or f >= high_ceil:
         return 0.0
     if low_ok <= f <= high_ok:
         return 1.0

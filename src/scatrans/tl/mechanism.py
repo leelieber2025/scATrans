@@ -342,7 +342,10 @@ def annotate_mechanism_class(
             in_zone = is_stab & np.isfinite(pct) & (pct >= q)
             confounded = in_zone
             if induction_confound_penalty == "graded":
-                r = np.clip((pct - q) / (0.99 - q), 0.0, 1.0)
+                if q >= 0.99:
+                    r = np.where(in_zone, 1.0, 0.0)
+                else:
+                    r = np.clip((pct - q) / (0.99 - q), 0.0, 1.0)
                 pen = np.where(in_zone, 1.0 - 0.7 * r, 1.0)
             else:  # "smooth": thresholdless quadratic ramp from the reference median
                 ramp = np.clip((pct - 0.5) / 0.5, 0.0, 1.0)

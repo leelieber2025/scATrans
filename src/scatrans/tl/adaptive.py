@@ -180,18 +180,43 @@ def add_adaptive_score(
 
     ar = all_results if inplace else all_results.copy()
     expr = ar[ar["valid_expr"] == True]  # noqa: E712
+    ar["adaptive_score"] = np.nan
+    ar["adaptive_score_pct"] = np.nan
+    if expr.empty:
+        diagnostics = {
+            "reliability_auc": float("nan"),
+            "w_proxy": 0.0,
+            "anchor": str(anchor),
+            "n_anchor_induced": 0,
+            "n_anchor_de_induced": 0,
+            "n_expressed": 0,
+            "k": k,
+            "w_max": w_max,
+            "verdict": "no expressed genes available",
+        }
+        return ar, diagnostics
+
     anchor_vec, anchor_label = _resolve_anchor(anchor, expr)
     reliability = _auc(expr["unspliced_excess_residual"].to_numpy(), anchor_vec)
     w_proxy = adaptive_weight(reliability, k=k, w_max=w_max)
 
-    r_fc = rankdata(expr["logFC"].to_numpy())
-    r_pv = rankdata(-np.log10(expr["p_adj"].clip(lower=1e-300).to_numpy()))
-    r_px = rankdata(expr["unspliced_excess_residual"].to_numpy())
+    r_fc = pd.to_numeric(expr["logFC"], errors="coerce").rank(method="average").to_numpy(float)
+    p_num = pd.to_numeric(expr["p_adj"], errors="coerce").clip(lower=1e-300)
+    r_pv = (-np.log10(p_num)).rank(method="average").to_numpy(float)
+    r_px = (
+        pd.to_numeric(expr["unspliced_excess_residual"], errors="coerce")
+        .rank(method="average")
+        .to_numpy(float)
+    )
     raw = (r_fc + r_pv + w_proxy * r_px) / (2.0 + w_proxy)
-    span = raw.max() - raw.min()
-    scaled = 100.0 * (raw - raw.min()) / (span + 1e-12)
+    fin = np.isfinite(raw)
+    scaled = np.full(len(raw), np.nan, dtype=float)
+    if fin.any():
+        r_min = float(np.nanmin(raw[fin]))
+        r_max = float(np.nanmax(raw[fin]))
+        span = r_max - r_min
+        scaled[fin] = 100.0 * (raw[fin] - r_min) / (span + 1e-12)
 
-    ar["adaptive_score"] = np.nan
     ar.loc[expr.index, "adaptive_score"] = scaled
     ar["adaptive_score_pct"] = ar["adaptive_score"].rank(pct=True) * 100.0
 
@@ -253,7 +278,7 @@ def adaptive_active_score(
         import scatrans as scat  # lazy: avoid import cycle
 
         if add_gene_features:
-            adata = scat.add_gene_features(adata, organism=organism)
+            adata = scat.add_gene_features(adata.copy(), organism=organism)
         result = scat.run_default_pipeline(
             adata,
             groupby=groupby,

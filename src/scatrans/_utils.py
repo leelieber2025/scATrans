@@ -1319,6 +1319,7 @@ def _pseudobulk_with_layers(
             groupby,
         )
         adata = adata[valid_mask].copy()
+        X_source = X_source[valid_mask.to_numpy()]
 
     group_df = adata.obs[[sample_col, groupby]].copy()
     sample_labels = group_df[sample_col].map(_normalize_group_label).astype(str)

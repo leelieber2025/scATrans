@@ -141,7 +141,10 @@ def compare_de_across_groups(
         raise ValueError(f"split_by={split_by!r} not found in adata.obs")
 
     col = adata.obs[split_by]
-    groups = _categorical_or_unique(col, drop_unused=False) if groups is None else list(groups)
+    if groups is None:
+        groups = [g for g in _categorical_or_unique(col, drop_unused=False) if pd.notna(g)]
+    else:
+        groups = list(groups)
 
     # String keys must not silently overwrite distinct group results.
     group_names = [str(g) for g in groups]
@@ -154,10 +157,12 @@ def compare_de_across_groups(
         "logfc_cutoff": logfc_cutoff,
         "p_type": p_type,
     }
-    if padj_cutoff is not None:
-        filt_kwargs["padj_cutoff"] = padj_cutoff
     if pval_cutoff is not None:
         filt_kwargs["pval_cutoff"] = pval_cutoff
+        if p_type != "nominal" and padj_cutoff is not None:
+            filt_kwargs["padj_cutoff"] = padj_cutoff
+    elif padj_cutoff is not None:
+        filt_kwargs["padj_cutoff"] = padj_cutoff
 
     results: dict[str, pd.DataFrame] = {}
     up: dict[str, pd.DataFrame] = {}

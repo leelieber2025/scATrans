@@ -50,7 +50,13 @@ def _impute_log1p(series: pd.Series) -> np.ndarray:
 
 
 def _standardize(x: np.ndarray) -> np.ndarray:
-    return (x - np.median(x)) / (x.std() + 1e-9)
+    arr = np.asarray(x, dtype=float)
+    fin = np.isfinite(arr)
+    if not fin.any():
+        return np.full_like(arr, np.nan)
+    med = float(np.median(arr[fin]))
+    sd = float(np.std(arr[fin]))
+    return (arr - med) / (sd + 1e-9)
 
 
 def add_abundance_normalized_residual(
@@ -96,6 +102,17 @@ def add_abundance_normalized_residual(
 
     ar = all_results if inplace else all_results.copy()
     expr = ar[ar["valid_expr"] == True]  # noqa: E712
+    ar[RESID_COL] = np.nan
+    if expr.empty:
+        diagnostics = {
+            "method": method,
+            "floor_quantile": floor_quantile,
+            "abundance_floor": float("nan"),
+            "n_expressed": 0,
+            "length_alpha": length_alpha if method == "abundance_length" else None,
+        }
+        return ar, diagnostics
+
     y = pd.to_numeric(expr["unspliced_excess_delta"], errors="coerce").to_numpy(float)
     ab = pd.to_numeric(expr["total_us_counts"], errors="coerce").to_numpy(float)
     ab = np.where(np.isfinite(ab), ab, 0.0)
@@ -104,23 +121,32 @@ def add_abundance_normalized_residual(
     v = y / (ab + floor + 1e-9)  # abundance-normalized excess
 
     if method == "abundance_length":
-        X = np.column_stack(
-            [_impute_log1p(expr["gene_length"]), _impute_log1p(expr["intron_number"])]
-        )
-        X = (X - X.mean(0)) / (X.std(0) + 1e-9)
-        try:
-            from sklearn.linear_model import HuberRegressor
-
-            pred = (
-                HuberRegressor(epsilon=1.35, alpha=length_alpha, max_iter=500).fit(X, v).predict(X)
+        fin = np.isfinite(v)
+        if int(fin.sum()) >= 3:
+            X = np.column_stack(
+                [_impute_log1p(expr["gene_length"]), _impute_log1p(expr["intron_number"])]
             )
-        except Exception:
-            Xi = np.column_stack([np.ones(len(v)), X])
-            beta, *_ = np.linalg.lstsq(Xi, v, rcond=None)
-            pred = Xi @ beta
-        v = v - pred
+            X_fin = X[fin]
+            mu = X_fin.mean(0)
+            sd = X_fin.std(0) + 1e-9
+            X_std = (X - mu) / sd
+            X_fit = X_std[fin]
+            v_fit = v[fin]
+            try:
+                from sklearn.linear_model import HuberRegressor
 
-    ar[RESID_COL] = np.nan
+                pred = (
+                    HuberRegressor(epsilon=1.35, alpha=length_alpha, max_iter=500)
+                    .fit(X_fit, v_fit)
+                    .predict(X_std)
+                )
+            except Exception:
+                Xi_fit = np.column_stack([np.ones(len(v_fit)), X_fit])
+                beta, *_ = np.linalg.lstsq(Xi_fit, v_fit, rcond=None)
+                Xi_all = np.column_stack([np.ones(len(v)), X_std])
+                pred = Xi_all @ beta
+            v = v - pred
+
     ar.loc[expr.index, RESID_COL] = _standardize(v)
 
     diagnostics = {

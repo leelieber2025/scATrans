@@ -79,10 +79,14 @@ def _fold_labels(
 ) -> np.ndarray:
     """Assign each cell to one of ``n_splits`` folds — by sample when available."""
     if groups is not None:
-        uniq = pd.unique(groups)
-        if len(uniq) >= n_splits:
-            fold_of = {g: i % n_splits for i, g in enumerate(uniq)}
-            return np.array([fold_of[g] for g in groups])
+        ser = pd.Series(groups)
+        valid_uniq = pd.unique(ser.dropna())
+        if len(valid_uniq) >= n_splits:
+            fold_of = {g: i % n_splits for i, g in enumerate(valid_uniq)}
+            out = np.empty(n, dtype=int)
+            for idx, g in enumerate(groups):
+                out[idx] = int(rng.integers(0, n_splits)) if pd.isna(g) else fold_of[g]
+            return out
     return rng.integers(0, n_splits, size=n)
 
 

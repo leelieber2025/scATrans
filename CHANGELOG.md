@@ -4,6 +4,85 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## [0.11.1] - 2026-12-01
+
+### Added
+
+- **`scat.pl.set_science_style()` and `context="science"`**: AAAS / Science
+  publication preset (`Arial` / `Helvetica` font stack with metric-exact
+  `Liberation Sans` / `Nimbus Sans` Linux fallbacks, matching sans-serif
+  `mathtext`, regular-weight axis/title typography, italic gene labels,
+  0.6 pt black spines, short outward ticks, and editable TrueType PDF /
+  `<text>` SVG export).
+- **High-contrast sequential colormaps**: `scat_ScienceBlue` and
+  `scat_ScienceRed`, plus raised low-end luminance floors on `scat_YlGnBu` and
+  `scat_YlOrRd` so low values remain clearly visible on white paper.
+- **`bias_diagnostic_plot` statistical annotations**: Spearman $\rho$ and $P$
+  values plus linear trendlines on both Before and After panels.
+
+### Changed
+
+- **Publication-grade colormap and layout upgrades across `scat.pl`**:
+  - `compare_dotplot` and unipolar `comet_plot` / `volcano_plot` use sequential
+    colormaps instead of white-centered diverging maps; signed/bipolar
+    quantities center diverging colormaps at zero via `TwoSlopeNorm(vcenter=0)`.
+  - `comet_plot` and `volcano_plot` draw points sorted ascending by signal so
+    top active/significant genes are never occluded by background points.
+  - `enrich_dotplot` and `compare_dotplot` separate colorbar (bottom-right) and
+    size legend (top-right) to prevent vertical overlap.
+  - `enrich_upsetplot` and `gene_upsetplot` share axes (`sharex`/`sharey`)
+    across bar and matrix panels and add alternating row shading.
+  - `gseaplot` adds a rasterized 1D color strip, zero-cross rank marker,
+    aligned y-labels, and switches to fast `fill_between` for genome-wide
+    rankings (`>500` genes).
+  - `group_stat_plot` adds inner IQR bars to violins, draws overlaid points on
+    top (`zorder=3`), sorts significance brackets by span, and adapts x-tick
+    rotation to label length.
+  - `de_summary_barplot` uses WCAG luminance contrast (`mpl.colors.to_rgb`) for
+    stacked bar labels and anchors non-diverging bars at `y=0`.
+
+### Fixed
+
+- **`set_style()` / `style_context()`**: fixed `sns.set_style("white")`
+  clobbering outward ticks, black spines, and font stack; `style_context()`
+  now uses `mpl.rc_context()` and restores the seaborn palette.
+- **Plotting edge cases**: fixed `enrich_vennplot` caption y-coordinate
+  (`-1.35` → `-0.06`), `volcano_plot(style="ggvolcano")` `DL`/`DR` legend
+  anchoring and `Normal` draw order, `comet_plot`/`volcano_plot`/`volcano_3d`
+  `return_data=True` on empty inputs, `velocity_phase_portraits` outside legend
+  placement and single-string `genes`, `group_stat_plot` `<2`-point / constant
+  group crashes and `NaN` propagation in `multipletests`, `gene_upsetplot` RGB
+  tuple `dot_color`, `enrich_dotplot` single-string `show_terms`,
+  `active_score_rankplot` `label_fontsize` overwrite, and `_safe_neg_log10`
+  shape preservation / negative p-value handling.
+- **Core analysis & enrichment bugs**:
+  - `_utils._pseudobulk_with_layers`: fixed `IndexError` when `sample_col` or
+    `groupby` contains missing values.
+  - `enrich.run_gsea`: stopped coercing string columns `Tag_percent` and
+    `Gene_percent` to `NaN`.
+  - `_de`: normalized `obs[groupby]` labels before PyDESeq2 replicate count
+    check; filtered non-finite p-values before BH correction in Memento DE.
+  - `tl.compare_de_across_groups`: stopped default `padj_cutoff=0.05` from
+    overriding `pval_cutoff` when `p_type="nominal"`, and skipped `NaN` groups.
+  - `tl.annotate_mechanism_class`: guarded `induction_confound_quantile >= 0.99`
+    against division by zero.
+  - `qc.unspliced_global` / `qc.regime_diagnosis`: handled `NaN` counts safely
+    instead of returning `regime="ok"` with `reliability=NaN`.
+  - `tl.add_abundance_normalized_residual` & `tl.add_adaptive_score`: handled
+    empty `valid_expr` and single `NaN` without crashing or poisoning the whole
+    column; prevented `adaptive_active_score(add_gene_features=True)` from
+    mutating caller's `adata.var` in place.
+  - `tl.nascent_activity_score`: handled missing values in `sample_col`.
+  - `enrich.compare_enrichment`: supported `DataFrame`/`Series` cluster inputs
+    via `_expand_gene_list_input`; fixed PathwayDenester reverse-test
+    intersection in `enrich.simplify_enrichment`.
+  - `pp_bias.add_gene_features`: narrowed `FileNotFoundError` catch and
+    supported duplicate `adata.var_names`.
+- **Packaging**: excluded `**/.ipynb_checkpoints/*` in `MANIFEST.in` and
+  `pyproject.toml` and removed stray checkpoint files from `src/scatrans/`.
+
 ## [0.11.0] - 2026-11-11
 
 ### Added

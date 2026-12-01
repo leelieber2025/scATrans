@@ -433,9 +433,13 @@ def compare_enrichment(
 
     for cname in cluster_names:
         cname_str = str(cname)
-        # Materialize once: gene_clusters[cname] may be a generator/iterator.
-        # Consuming it in _clean... and then again for n_raw would give n_raw=0.
-        raw_items = list(gene_clusters[cname])
+        raw_val = gene_clusters[cname]
+        if isinstance(raw_val, (pd.DataFrame, pd.Series)):
+            raw_items = _expand_gene_list_input(raw_val)
+        else:
+            # Materialize once: gene_clusters[cname] may be a generator/iterator.
+            # Consuming it in _clean... and then again for n_raw would give n_raw=0.
+            raw_items = list(raw_val)
         n_raw = len(raw_items)
         genes = _clean_and_validate_gene_list_for_compare(raw_items, gene_case=gene_case)
         n_clean = len(genes)

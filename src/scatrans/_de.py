@@ -342,8 +342,9 @@ def _run_de_wrapper(
         # Validate design before importing the optional dependency so missing
         # pydeseq2 does not mask a clearer design-error ValueError, and so
         # base CI (.[dev] only) can exercise this branch without extras.
-        n_t = int((ad_temp.obs[use_groupby] == target_group).sum())
-        n_r = int((ad_temp.obs[use_groupby] == reference_group).sum())
+        norm_grp = _normalize_label_array(ad_temp.obs[use_groupby])
+        n_t = int((norm_grp == target_group).sum())
+        n_r = int((norm_grp == reference_group).sum())
         if n_t < 2 or n_r < 2:
             raise ValueError(
                 f"PyDESeq2 requires >=2 replicates per group. Found {n_t} target, {n_r} ref."
@@ -1157,8 +1158,11 @@ def _run_memento_de(
     else:
         pval_raw = pd.Series(1.0, index=res_index)
     pvals_for_correction = pd.to_numeric(pval_raw, errors="coerce").reindex(res_index)
-    valid_pval_mask = pvals_for_correction.notna()
-    de_df["p_val"] = pvals_for_correction.fillna(1.0)
+    valid_pval_mask = pd.Series(
+        np.isfinite(pvals_for_correction.to_numpy(dtype=float)),
+        index=res_index,
+    )
+    de_df["p_val"] = pvals_for_correction.where(valid_pval_mask, 1.0)
 
     # Preserve Memento-native adjusted p if present (audit trail); package p_adj uses BH for consistency.
     for native_col in ("de_padj", "de_padjs", "padj", "p_adj", "de_fdr"):

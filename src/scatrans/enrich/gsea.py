@@ -638,8 +638,6 @@ def run_gsea(
         "pvalue",
         "p.adjust",
         "FWER_pval",
-        "Tag_percent",
-        "Gene_percent",
     ]
     for _col in _numeric_gsea_cols:
         if _col in res_df.columns:

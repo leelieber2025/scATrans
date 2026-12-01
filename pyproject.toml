@@ -90,7 +90,7 @@ target-version = "py39"
 exclude = [
     "backup/*",
     "legacy/*",
-    "tests/.ipynb_checkpoints/*",
+    "**/.ipynb_checkpoints/*",
 ]
 
 [tool.ruff.lint]

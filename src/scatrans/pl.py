@@ -59,7 +59,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
-from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.colors import LinearSegmentedColormap, Normalize, TwoSlopeNorm
 from matplotlib.rcsetup import cycler
 from scipy import sparse
 
@@ -92,12 +92,24 @@ _DEFAULT_TOP_N_COMET = 8
 _DEFAULT_TOP_N_VOLCANO = 6
 _DEFAULT_TOP_N_RANK = 15
 _DEFAULT_TOP_N_ENRICH = 12
-# Continuous defaults (cnsplots-inspired diverging / sequential maps)
+# Continuous defaults (Science / cnsplots diverging & sequential maps)
 _DEFAULT_CMAP_DIVERGING = "scat_BuRd"
-_DEFAULT_CMAP_SEQUENTIAL = "scat_YlGnBu"
+_DEFAULT_CMAP_SEQUENTIAL = "scat_ScienceBlue"
 _DEFAULT_POINT_EDGE = "none"  # soft dense clouds; set "#444444" for outlines
 _DEFAULT_POINT_EDGEWIDTH = 0.0
-_DEFAULT_REF_LINE = "#9A9A9A"
+_DEFAULT_REF_LINE = "#8C8C8C"
+
+# Preferred common English sans-serif stack: Arial & Helvetica first (universal
+# Science/Nature/Cell standard), followed by metric-identical Linux/HPC
+# substitutes (Liberation Sans = Arial metrics, Nimbus Sans = Helvetica metrics).
+_SANS_FONTS: list[str] = [
+    "Arial",
+    "Helvetica",
+    "Helvetica Neue",
+    "Liberation Sans",
+    "Nimbus Sans",
+    "DejaVu Sans",
+]
 
 # Matplotlib's default pdf/ps fonttype 3 converts glyphs to Type 3 bitmaps /
 # paths that Illustrator, Inkscape, and Affinity cannot edit as text.
@@ -106,6 +118,7 @@ _VECTOR_TEXT_RC: dict[str, object] = {
     "pdf.fonttype": 42,
     "ps.fonttype": 42,
     "svg.fonttype": "none",
+    "mathtext.default": "regular",
 }
 
 # Vector-friendly export (scanpy ``settings._vector_friendly`` /
@@ -127,15 +140,22 @@ _CONTEXT_PRESETS: dict[str, dict[str, object]] = {
     "paper": {
         "figsize": (7.2, 5.4),
         "dpi": _DEFAULT_SAVE_DPI,
-        "fontsize": 10,
-        "label_fontsize": 8,
+        "fontsize": 9,
+        "label_fontsize": 7.5,
+    },
+    # AAAS / Science compact journal panel (1.5-column / 89 mm width)
+    "science": {
+        "figsize": (3.5, 2.8),
+        "dpi": _DEFAULT_SAVE_DPI,
+        "fontsize": 8,
+        "label_fontsize": 6.5,
     },
     # Compact Cell/Nature/Science multi-panel panels (inspired by cnsplots)
     "cns": {
         "figsize": (3.5, 3.0),
         "dpi": _DEFAULT_SAVE_DPI,
         "fontsize": 8,
-        "label_fontsize": 7,
+        "label_fontsize": 6.5,
     },
 }
 
@@ -326,27 +346,45 @@ _CONTINUOUS_CMAP_DATA: dict[str, list[list[float]]] = {
         [0.7137, 0.1216, 0.1686],
         [0.6196, 0.0588, 0.1373],
     ],
-    # White–yellow–orange–red sequential
+    # Warm cream–yellow–orange–crimson sequential (visible low-end floor on white)
     "scat_YlOrRd": [
-        [1.00, 1.00, 1.00],
-        [1.00, 1.00, 0.85],
-        [1.00, 0.94, 0.50],
-        [1.00, 0.85, 0.30],
-        [0.996, 0.55, 0.10],
-        [0.988, 0.25, 0.02],
-        [0.80, 0.02, 0.01],
-        [0.50, 0.00, 0.00],
+        [0.97, 0.94, 0.86],
+        [0.99, 0.87, 0.62],
+        [0.99, 0.72, 0.36],
+        [0.96, 0.50, 0.18],
+        [0.88, 0.24, 0.12],
+        [0.73, 0.06, 0.13],
+        [0.48, 0.01, 0.11],
     ],
-    # Yellow–green–blue sequential (enrichment-friendly)
+    # Yellow–green–blue sequential (enrichment-friendly, visible floor on white)
     "scat_YlGnBu": [
-        [1.00, 1.00, 0.80],
-        [0.87, 0.96, 0.62],
-        [0.64, 0.89, 0.62],
-        [0.40, 0.81, 0.72],
-        [0.21, 0.70, 0.77],
-        [0.13, 0.55, 0.78],
-        [0.13, 0.39, 0.70],
-        [0.05, 0.18, 0.52],
+        [0.91, 0.95, 0.84],
+        [0.74, 0.89, 0.72],
+        [0.48, 0.80, 0.74],
+        [0.25, 0.68, 0.77],
+        [0.14, 0.52, 0.75],
+        [0.14, 0.35, 0.65],
+        [0.05, 0.17, 0.48],
+    ],
+    # AAAS / Science-style sequential navy (crisp, high-contrast on white)
+    "scat_ScienceBlue": [
+        [0.88, 0.91, 0.96],
+        [0.70, 0.78, 0.90],
+        [0.49, 0.61, 0.81],
+        [0.32, 0.44, 0.69],
+        [0.23, 0.29, 0.57],
+        [0.14, 0.17, 0.40],
+        [0.07, 0.09, 0.24],
+    ],
+    # AAAS / Science-style sequential crimson (for unipolar positive scores)
+    "scat_ScienceRed": [
+        [0.96, 0.91, 0.88],
+        [0.95, 0.77, 0.69],
+        [0.91, 0.57, 0.46],
+        [0.84, 0.34, 0.27],
+        [0.73, 0.11, 0.15],
+        [0.55, 0.02, 0.11],
+        [0.36, 0.00, 0.08],
     ],
 }
 
@@ -431,12 +469,28 @@ _PVALUE_COLOR_ALIASES = {
     "pval",
     "p-value",
     "fdr",
+    "fdr_qval",
+    "fdr q-val",
     "qvalue",
     "q_value",
     "q.val",
 }
 
-_CBAR_NEGLOG10_PADJ = r"$-\log_{10}$(p.adjust)"
+_CBAR_NEGLOG10_PADJ = r"$-\log_{10}(\mathrm{adj.}\ P)$"
+
+
+def _make_diverging_norm(values, vcenter: float = 0.0):
+    """Return TwoSlopeNorm centered at *vcenter* when finite values span it."""
+    arr = np.asarray(pd.to_numeric(values, errors="coerce"), dtype=float)
+    fin = arr[np.isfinite(arr)]
+    if fin.size == 0:
+        return None
+    vmin, vmax = float(fin.min()), float(fin.max())
+    if vmin < vcenter < vmax:
+        return TwoSlopeNorm(vmin=vmin, vcenter=vcenter, vmax=vmax)
+    if vmin == vmax:
+        return Normalize(vmin=vmin - 1.0, vmax=vmax + 1.0)
+    return Normalize(vmin=vmin, vmax=vmax)
 
 
 def _as_text_series(s: pd.Series) -> pd.Series:
@@ -523,9 +577,9 @@ def _normalize_plot_context(context: str | None) -> str | None:
         "publication": "paper",
         "pub": "paper",
         "journal": "paper",
+        "aaas": "science",
         "nature": "cns",
         "cell": "cns",
-        "science": "cns",
         "multipanel": "cns",
     }
     key = aliases.get(key, key)
@@ -539,131 +593,143 @@ def _normalize_plot_context(context: str | None) -> str | None:
 def _resolve_display_params(
     context: str | None,
     *,
-    figsize: tuple[float, float],
-    dpi: int,
-    fontsize: float | int,
+    figsize: tuple[float, float] | None,
+    dpi: int | None,
+    fontsize: float | int | None,
     label_fontsize: float | None = None,
+    default_figsize: tuple[float, float] = _DEFAULT_FIGSIZE,
 ) -> tuple[tuple[float, float], int, float, float]:
-    """Apply optional context pack; resolve default gene-label size."""
+    """Apply optional context pack; preserve explicit caller overrides and rcParams."""
     ctx = _normalize_plot_context(context)
     if ctx is not None:
         pack = _CONTEXT_PRESETS[ctx]
-        figsize = pack["figsize"]  # type: ignore[assignment]
-        dpi = int(pack["dpi"])  # type: ignore[call-overload]
-        fontsize = float(pack["fontsize"])  # type: ignore[arg-type]
+        if figsize is None or figsize == default_figsize:
+            figsize = pack["figsize"]  # type: ignore[assignment]
+        if dpi is None or dpi == _DEFAULT_DPI:
+            dpi = int(pack["dpi"])  # type: ignore[call-overload]
+        if fontsize is None or fontsize == _DEFAULT_FONTSIZE:
+            fontsize = float(pack["fontsize"])  # type: ignore[arg-type]
         if label_fontsize is None:
             label_fontsize = float(pack["label_fontsize"])  # type: ignore[arg-type]
+    if figsize is None:
+        figsize = default_figsize
+    if dpi is None:
+        dpi = int(mpl.rcParams.get("figure.dpi", _DEFAULT_DPI))
+    if fontsize is None:
+        rc_fs = mpl.rcParams.get("axes.labelsize", _DEFAULT_FONTSIZE)
+        fontsize = float(rc_fs) if isinstance(rc_fs, (int, float)) else float(_DEFAULT_FONTSIZE)
     if label_fontsize is None:
-        label_fontsize = float(_DEFAULT_LABEL_FONTSIZE)
+        label_fontsize = max(6.0, float(fontsize) - 1.5)
     return figsize, int(dpi), float(fontsize), float(label_fontsize)
 
 
 def _gene_label_fontsize(label_fontsize: float | None, fontsize: float) -> float:
     if label_fontsize is not None:
         return float(label_fontsize)
-    return float(_DEFAULT_LABEL_FONTSIZE)
+    return max(6.0, float(fontsize) - 1.5)
 
 
 def set_style(
     fontfamily="sans-serif",
     fonts=None,
-    linewidth=0.5,
-    labelsize=10,
-    titlesize=10,
-    ticksize=8,
-    legendsize=8,
+    linewidth=0.6,
+    labelsize=8.5,
+    titlesize=9.0,
+    ticksize=7.5,
+    legendsize=7.5,
     dpi_preview=150,
     dpi_save=300,
-    palette_name: str = "default",
+    palette_name: str = "science",
     color_map: str | None = None,
-    title_fontweight: str | int = "bold",
+    title_fontweight: str | int = "normal",
     vector_friendly: bool | None = None,
     **kwargs,
 ):
     """
-    Apply a clean, journal-ready style (Cell / Nature / Science inspired).
+    Apply a clean, publication-ready journal style (Science / AAAS inspired).
 
-    Visual defaults follow the cnsplots design language
-    (https://github.com/faridrashidi/cnsplots):
+    Visual defaults follow Science / Cell / Nature publication standards:
 
-    - Fine black spines (0.5 pt) with top/right hidden
-    - Short compact ticks (length 2, width 0.6)
-    - Helvetica / Arial first; PDF Type 42 + SVG text (not paths)
-    - Curated qualitative color cycle (``palette_name``)
-    - Compact frameless legends, no grid, white canvas
-    - Editable vector export for Illustrator / Affinity
+    - Crisp black spines (0.6 pt) with top/right hidden
+    - Short outward ticks (length 2.5 pt, width 0.6 pt)
+    - Helvetica / Arial with Nimbus Sans & Liberation Sans Linux fallbacks
+    - Sans-serif mathtext matching body typography; PDF Type 42 + SVG ``<text>``
+    - Regular-weight axis/tick/title typography (bold reserved for panel letters)
+    - Curated AAAS / Science qualitative palette (``palette_name="science"``)
+    - Frameless compact legends, no background grid, pure white canvas
+    - Editable vector export for Illustrator / Affinity / Inkscape
 
     Call once near the beginning of a script/notebook, or use
     ``use_style=True`` / ``style_context()`` for scoped application.
-
-    Parameters
-    ----------
-    fontfamily, fonts
-        Control the font stack. Helvetica/Arial preferred for journals.
-    linewidth
-        Axis spine width (cnsplots default 0.5).
-    labelsize, titlesize, ticksize, legendsize
-        Font sizes in points.
-    dpi_preview, dpi_save
-        DPI used for on-screen display vs. saved files.
-    palette_name
-        Qualitative cycle name from :func:`palette` (e.g. ``"nature"``,
-        ``"cell"``, ``"okabe_ito"``).
-    color_map
-        Default ``image.cmap`` for continuous data (default ``scat_BuRd``).
-    title_fontweight
-        Weight for axes titles (default ``"bold"``).
-    vector_friendly
-        If not ``None``, also calls :func:`set_vector_friendly` with this
-        value — rasterizes dense scatter clouds (volcano/comet/phase
-        portraits) on PDF/SVG/EPS export while keeping axes, legends, and
-        text as real vector content. Left ``None`` (default) leaves the
-        current global setting (on by default) untouched.
-    **kwargs
-        Any additional matplotlib rcParams (will override the defaults).
+    See also :func:`set_science_style` and :func:`set_nature_style`.
     """
     if vector_friendly is not None:
         set_vector_friendly(vector_friendly)
     _register_scat_colormaps()
     if fonts is None:
-        fonts = ["Helvetica", "Helvetica Neue", "Arial", "DejaVu Sans"]
+        fonts = list(_SANS_FONTS)
     if color_map is None:
-        color_map = _DEFAULT_CMAP_DIVERGING
+        color_map = _DEFAULT_CMAP_SEQUENTIAL
     try:
         cycle_colors = palette(palette_name)
     except ValueError:
-        logger.warning("Unknown palette_name=%r; falling back to 'default'.", palette_name)
-        cycle_colors = palette("default")
+        logger.warning("Unknown palette_name=%r; falling back to 'science'.", palette_name)
+        cycle_colors = palette("science")
+
+    # Apply seaborn base theme FIRST so our explicit publication rcParams below
+    # are never clobbered (sns.set_style("white") resets xtick.bottom/ytick.left
+    # to False, edgecolor to '.15', and overwrites font.sans-serif).
+    sns.set_style(
+        "white",
+        {
+            "axes.grid": False,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.linewidth": linewidth,
+        },
+    )
+    with suppress(Exception):
+        sns.set_palette(cycle_colors)
 
     rc_updates = {
         "font.family": fontfamily,
         "font.sans-serif": fonts,
+        "mathtext.fontset": "custom",
+        "mathtext.rm": "sans",
+        "mathtext.it": "sans:italic",
+        "mathtext.bf": "sans:bold",
+        "mathtext.sf": "sans",
+        "mathtext.cal": "sans",
+        "mathtext.tt": "monospace",
+        "mathtext.default": "regular",
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
         "svg.fonttype": "none",
+        "text.color": "black",
         "axes.linewidth": linewidth,
         "axes.edgecolor": "black",
         "axes.labelcolor": "black",
-        "axes.labelpad": 2,
-        "axes.titlepad": 4,
+        "axes.labelweight": "normal",
+        "axes.labelpad": 3.0,
+        "axes.titlepad": 5.0,
         "axes.titleweight": title_fontweight,
         "axes.xmargin": 0.05,
         "axes.ymargin": 0.05,
         "xtick.color": "black",
         "ytick.color": "black",
-        "xtick.major.width": 0.6,
-        "ytick.major.width": 0.6,
-        "xtick.major.size": 2.0,
-        "ytick.major.size": 2.0,
-        "xtick.major.pad": 1.5,
-        "ytick.major.pad": 1.5,
+        "xtick.major.width": linewidth,
+        "ytick.major.width": linewidth,
+        "xtick.major.size": 2.5,
+        "ytick.major.size": 2.5,
+        "xtick.major.pad": 2.0,
+        "ytick.major.pad": 2.0,
         "xtick.direction": "out",
         "ytick.direction": "out",
         "xtick.bottom": True,
         "ytick.left": True,
         "legend.frameon": False,
-        "legend.markerscale": 0.7,
-        "legend.handlelength": 0.9,
+        "legend.markerscale": 0.8,
+        "legend.handlelength": 1.0,
         "legend.handleheight": 0.7,
         "legend.handletextpad": 0.4,
         "legend.borderaxespad": 0.3,
@@ -672,7 +738,7 @@ def set_style(
         "figure.dpi": dpi_preview,
         "savefig.dpi": dpi_save,
         "savefig.bbox": "tight",
-        "savefig.pad_inches": 0.02,
+        "savefig.pad_inches": 0.03,
         "savefig.transparent": False,
         "axes.titlesize": titlesize,
         "axes.labelsize": labelsize,
@@ -693,35 +759,25 @@ def set_style(
     rc_updates.update(kwargs)
     mpl.rcParams.update(rc_updates)  # type: ignore[arg-type]  # rcParams keys are a dynamic Literal union in mpl stubs
 
-    sns.set_style(
-        "white",
-        {
-            "axes.grid": False,
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "axes.linewidth": linewidth,
-        },
-    )
-    with suppress(Exception):
-        sns.set_palette(cycle_colors)
-
 
 @contextmanager
 def style_context(**kwargs):
     """
-    Context manager for temporary style application.
+    Context manager for temporary style application (restores rcParams, seaborn, and vector_friendly).
     """
     global _VECTOR_FRIENDLY
-    original_rc = mpl.rcParams.copy()
     original_sns = sns.axes_style()
+    original_palette = sns.color_palette()
     original_vector_friendly = _VECTOR_FRIENDLY
-    try:
-        set_style(**kwargs)
-        yield
-    finally:
-        mpl.rcParams.update(original_rc)
-        sns.set_style(original_sns)
-        _VECTOR_FRIENDLY = original_vector_friendly
+    with mpl.rc_context():
+        try:
+            set_style(**kwargs)
+            yield
+        finally:
+            with suppress(Exception):
+                sns.set_style(original_sns)
+                sns.set_palette(original_palette)
+            _VECTOR_FRIENDLY = original_vector_friendly
 
 
 def _style_context_if(use_style: bool):
@@ -789,14 +845,14 @@ def setup_ax(
     *,
     labelsize: float | None = None,
     ticksize: float | None = None,
-    title_fontweight: str | int = "bold",
-    axes_linewidth: float = 0.5,
+    title_fontweight: str | int | None = None,
+    axes_linewidth: float = 0.6,
     despine: bool = True,
     outward: float | None = None,
     grid: bool = False,
 ) -> None:
     """
-    Polish an existing axes to match scatrans / cnsplots journal styling.
+    Polish an existing axes to match Science / Cell / Nature journal styling.
 
     Useful after seaborn, scanpy, or ad-hoc matplotlib draws so spines, ticks,
     and label colors stay consistent.
@@ -822,11 +878,13 @@ def setup_ax(
     tick_kwargs = {
         "axis": "both",
         "which": "major",
-        "length": 2.0,
-        "width": 0.6,
-        "pad": 1.5,
+        "length": 2.5,
+        "width": axes_linewidth,
+        "pad": 2.0,
         "colors": "black",
         "direction": "out",
+        "bottom": True,
+        "left": True,
     }
     if ticksize is not None:
         tick_kwargs["labelsize"] = ticksize
@@ -837,7 +895,8 @@ def setup_ax(
     ax.xaxis.label.set_color("black")
     ax.yaxis.label.set_color("black")
     if ax.get_title():
-        ax.title.set_fontweight(title_fontweight)
+        fw = mpl.rcParams.get("axes.titleweight", "normal") if title_fontweight is None else title_fontweight
+        ax.title.set_fontweight(fw)
         ax.title.set_color("black")
     ax.grid(grid)
     if grid:
@@ -848,7 +907,7 @@ def add_panel_label(
     ax,
     label: str = "A",
     *,
-    fontsize: float = 11,
+    fontsize: float = 9,
     fontweight: str | int = "bold",
     x: float = -0.12,
     y: float = 1.05,
@@ -945,7 +1004,8 @@ def _maybe_repel_labels(
         texts,
         x=x,
         y=y,
-        arrowprops={"arrowstyle": "-", "color": "#8A8A8A", "lw": 0.55, "alpha": 0.75},
+        expand=(1.2, 1.3),
+        arrowprops={"arrowstyle": "-", "color": "#555555", "lw": 0.45, "alpha": 0.85},
         ax=ax,
     )
 
@@ -1165,25 +1225,27 @@ def _placeholder_for_unplottable(
 def _safe_neg_log10(x, minval=1e-300):
     """Safe -log10 with clipping for zero/near-zero p-values and non-numeric safety.
 
-    Accepts scalar, list/Series/ndarray etc. NaN inputs -> NaN outputs (callers dropna if wanted).
-    For scalar/0-d input returns a python float; otherwise returns ndarray (shape preserved).
+    Accepts scalar, list/Series/ndarray etc. NaN and negative inputs -> NaN outputs
+    (callers dropna if wanted). For scalar/0-d input returns a python float;
+    otherwise returns ndarray preserving the input shape.
     """
-    # Coerce everything to 1-d float ndarray (handles scalar, list, Series, 0-d, matrix etc)
-    arr = np.asarray(pd.to_numeric(x, errors="coerce"), dtype=float).ravel()
-    clipped = np.clip(arr, a_min=minval, a_max=None)
-    res = -np.log10(clipped)
-
-    # Decide return style based on original input
     was_scalar = (
         np.isscalar(x)
         or (isinstance(x, (int, float, np.number)) and not hasattr(x, "__len__"))
         or (hasattr(x, "ndim") and getattr(x, "ndim", 1) == 0)
         or (hasattr(x, "shape") and getattr(x, "shape", (1,)) == ())
     )
+    raw_arr = np.asarray(x)
+    orig_shape = raw_arr.shape
+    arr = np.asarray(pd.to_numeric(raw_arr.ravel(), errors="coerce"), dtype=float)
+    # Invalid negative p-values should become NaN rather than clipping to 1e-300 (+300).
+    arr = np.where(arr < 0, np.nan, arr)
+    clipped = np.clip(arr, a_min=minval, a_max=None)
+    res = -np.log10(clipped)
+
     if was_scalar:
         return float(res[0]) if res.size > 0 else np.nan
-    # For sequence-like input, return 1-d ndarray (pandas assignment accepts it)
-    return res
+    return res.reshape(orig_shape) if orig_shape else res
 
 
 def _parse_gene_ratio(x):
@@ -1240,15 +1302,15 @@ def comet_plot(
     save_path=None,
     title="Active Transcription Drivers",
     point_scale=1.0,
-    min_size=2,
-    max_size=180,
+    min_size=8,
+    max_size=90,
     s: float
     | None = None,  # fixed point size (overrides variable sizing by active_score); common control in omicverse-style APIs
-    alpha: float = 0.8,  # point transparency (soft clouds; cnsplots-like density)
+    alpha: float = 0.82,  # point transparency (soft clouds; Science-like density)
     figsize=_DEFAULT_FIGSIZE,
     dpi=_DEFAULT_DPI,
-    fontsize=_DEFAULT_FONTSIZE,
-    cmap=_DEFAULT_CMAP_DIVERGING,
+    fontsize: float | int | None = None,
+    cmap: str | None = None,
     ax=None,
     show: bool = True,
     use_style: bool = False,
@@ -1313,11 +1375,13 @@ def comet_plot(
         if placeholder is not None:
             fig, ax, _created_fig = placeholder
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
+            if return_data:
+                return fig, ax, pd.DataFrame()
             return fig, ax
 
         if top_n <= 0:
             raise ValueError("top_n must be positive.")
-        if min_size < 0 or max_size <= min_size:
+        if min_size < 0 or max_size < min_size:
             raise ValueError("Require 0 <= min_size <= max_size.")
         if point_scale <= 0:
             raise ValueError("point_scale must be positive.")
@@ -1328,7 +1392,9 @@ def comet_plot(
         for c in ["logFC", residual_col, "active_score"]:
             if c in plot_df.columns:
                 plot_df[c] = pd.to_numeric(plot_df[c], errors="coerce")
-        plot_df = plot_df.dropna(subset=["logFC", residual_col, "active_score"])
+        plot_df = plot_df.replace([np.inf, -np.inf], np.nan).dropna(
+            subset=["logFC", residual_col, "active_score"]
+        )
 
         if positive_logfc_only:
             plot_df = plot_df[plot_df["logFC"] > 0].copy()
@@ -1339,14 +1405,20 @@ def comet_plot(
                 positive_logfc_only,
             )
             if ax is None:
-                fig, ax = _empty_placeholder_fig("No genes to plot after filtering")
+                fig, ax = _empty_placeholder_fig(
+                    "No genes to plot after filtering", figsize=figsize, dpi=dpi
+                )
                 _created_fig = True
             else:
                 fig = ax.figure
                 _created_fig = False
-                # still return the provided ax (user can decide)
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
+            if return_data:
+                return fig, ax, plot_df
             return fig, ax
+
+        # Sort ascending by active_score so top active drivers are always drawn on top.
+        plot_df = plot_df.sort_values("active_score", ascending=True)
 
         if ax is None:
             fig, ax = plt.subplots(figsize=figsize, dpi=dpi, constrained_layout=True)
@@ -1355,44 +1427,49 @@ def comet_plot(
             fig = ax.figure
             _created_fig = False
 
-        # Size scaling (inspired by flexible controls in omicverse.pl for volcano/comet-style plots).
-        # - If user passes `s=...`, use fixed size (very common request: "just make all points small").
-        # - Otherwise use active_score-powered variable sizing with user min/max.
-        # Defensively clip active_score to >=0 before power (negative scores would produce NaN).
+        # Size scaling: fixed `s` or smooth quantile-rescaled area in [min_size, max_size]
+        # (avoids saturating all active genes at max_size when active_score > 3).
         if s is not None:
             sizes = np.full(len(plot_df), float(s) * point_scale)
-            effective_min = min(1.0, min_size)
-            sizes = np.clip(sizes, effective_min, max_size)
+            sizes = np.clip(sizes, min(float(s), float(min_size)), max_size)
         else:
-            score_for_size = np.clip(
-                pd.to_numeric(plot_df["active_score"], errors="coerce").fillna(0), 0, None
+            score_vals = np.clip(
+                pd.to_numeric(plot_df["active_score"], errors="coerce").fillna(0).to_numpy(float),
+                0.0,
+                None,
             )
-            raw_sizes = score_for_size**1.6 * 35 * point_scale + 3 * point_scale
-            sizes = np.clip(raw_sizes, min_size, max_size)
-
-        # Light omicverse-style diagnostics (non-intrusive)
-        if len(plot_df) > 500 and (s is None) and point_scale > 0.3 and min_size > 3:
-            logger.info(
-                "Many points detected (%d). Consider s=2 or point_scale=0.1 + min_size=1 "
-                "for cleaner comet plot (inspired by omicverse.pl best practices).",
-                len(plot_df),
-            )
+            hi = float(np.nanpercentile(score_vals, 98)) if score_vals.size > 1 else 1.0
+            lo = float(np.nanmin(score_vals)) if score_vals.size > 0 else 0.0
+            span = max(hi - lo, 1e-9)
+            frac = np.clip((score_vals - lo) / span, 0.0, 1.0)
+            sizes = (min_size + (max_size - min_size) * (frac**1.35)) * point_scale
+            sizes = np.clip(sizes, min_size, max_size)
 
         _register_scat_colormaps()
+        scores_arr = plot_df["active_score"].to_numpy(dtype=float)
+        has_neg = bool(np.nanmin(scores_arr) < 0)
+        resolved_cmap = (
+            cmap
+            if cmap is not None
+            else (_DEFAULT_CMAP_DIVERGING if has_neg else "scat_ScienceRed")
+        )
+        norm = _make_diverging_norm(scores_arr, vcenter=0.0) if (has_neg and resolved_cmap == _DEFAULT_CMAP_DIVERGING) else None
         scatter = ax.scatter(
             x=plot_df["logFC"],
             y=plot_df[residual_col],
-            c=plot_df["active_score"],
+            c=scores_arr,
             s=sizes,
-            cmap=cmap,
+            cmap=resolved_cmap,
+            norm=norm,
             alpha=alpha,
             zorder=3,
-            **_scatter_edge_kwargs(),
+            edgecolors="#333333",
+            linewidths=0.25,
             **_rasterize_kwargs(),
         )
 
-        ax.axhline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.7, alpha=0.65, zorder=1)
-        ax.axvline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.7, alpha=0.65, zorder=1)
+        ax.axhline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.6, alpha=0.7, zorder=1)
+        ax.axvline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.6, alpha=0.7, zorder=1)
 
         label_pool = plot_df
         if min_label_score is not None and "active_score" in label_pool.columns:
@@ -1407,8 +1484,9 @@ def comet_plot(
                 f"{idx}",
                 fontsize=lbl_fs,
                 fontweight="normal",
+                fontstyle="italic",
                 color=INK,
-                bbox={"boxstyle": "square,pad=0.1", "fc": "none", "ec": "none"},
+                bbox={"boxstyle": "round,pad=0.12", "fc": "white", "ec": "none", "alpha": 0.75},
             )
             texts.append(txt)
 
@@ -1420,20 +1498,25 @@ def comet_plot(
             label_repel=label_repel,
         )
 
-        ax.set_xlabel("Log2 Fold Change", fontsize=fontsize)
-        ax.set_ylabel("Bias-corrected Unspliced Residual", fontsize=fontsize)
+        ax.set_xlabel(r"$\log_2$ fold change", fontsize=fontsize)
+        ax.set_ylabel("Bias-corrected unspliced residual", fontsize=fontsize)
         if title:
-            ax.set_title(title, fontsize=fontsize + 1, pad=8, fontweight="bold")
+            ax.set_title(
+                title,
+                fontsize=fontsize + 0.5,
+                pad=6,
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+            )
 
-        cbar = fig.colorbar(scatter, ax=ax, shrink=0.6, pad=0.03, aspect=20)
+        cbar = fig.colorbar(scatter, ax=ax, shrink=0.55, pad=0.03, aspect=22)
         cbar.set_label(
-            "Active Score",
-            fontsize=max(7, fontsize - 1),
+            "Active score",
+            fontsize=max(6.5, fontsize - 0.5),
             rotation=270,
-            labelpad=12,
+            labelpad=11,
         )
-        _style_colorbar(cbar, labelsize=max(7, fontsize - 2))
-        setup_ax(ax, labelsize=fontsize, ticksize=max(7, fontsize - 2))
+        _style_colorbar(cbar, labelsize=max(6.0, fontsize - 1.5))
+        setup_ax(ax, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
 
         # constrained_layout at creation + bbox_inches on save handles colorbar cleanly.
         # (avoid tight_layout after colorbar)
@@ -1492,6 +1575,8 @@ def volcano_3d(
         if placeholder is not None:
             fig, ax, _created_fig = placeholder
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
+            if return_data:
+                return fig, ax, pd.DataFrame()
             return fig, ax
 
         plot_df = df.copy()
@@ -1920,11 +2005,11 @@ def enrich_dotplot(
                             )
                         plot_df = cand.head(top_n).copy()
             else:
-                # list/tuple of explicit terms
-                wanted = {
-                    str(x).strip().lower()
-                    for x in (show_terms if not isinstance(show_terms, str) else [show_terms])
-                }
+                # list/tuple of explicit terms (guard single string against char iteration)
+                show_terms_list = (
+                    [show_terms] if isinstance(show_terms, str) else list(show_terms)
+                )
+                wanted = {str(x).strip().lower() for x in show_terms_list}
 
                 def _matches(row):
                     t = str(row.get("Term", "")).strip().lower()
@@ -1933,14 +2018,20 @@ def enrich_dotplot(
 
                 mask = enrich_df.apply(_matches, axis=1)
                 plot_df = enrich_df[mask].copy()
-                # Try to preserve caller-specified order
-                if not plot_df.empty and len(show_terms) > 0:
-                    order_map = {str(x).strip().lower(): i for i, x in enumerate(show_terms)}
+                # Try to preserve caller-specified order (exact or substring match)
+                if not plot_df.empty and len(show_terms_list) > 0:
+                    order_map = {str(x).strip().lower(): i for i, x in enumerate(show_terms_list)}
 
                     def _order_key(row):
                         t = str(row.get("Term", "")).strip().lower()
                         d = str(row.get("Description", "")).strip().lower()
-                        return min(order_map.get(t, 10**9), order_map.get(d, 10**9))
+                        exact = min(order_map.get(t, 10**9), order_map.get(d, 10**9))
+                        if exact < 10**9:
+                            return exact
+                        for w, idx in order_map.items():
+                            if w in t or w in d:
+                                return idx
+                        return 10**9
 
                     plot_df = plot_df.copy()
                     plot_df["_sel_order"] = plot_df.apply(_order_key, axis=1)
@@ -2182,29 +2273,35 @@ def enrich_dotplot(
             s=sizes,
             c=color_vals,
             cmap=cmap,
-            edgecolors="white",
-            linewidths=0.4,
+            edgecolors="#333333",
+            linewidths=0.3,
             alpha=0.92,
             zorder=3,
             **scatter_kw,
         )
 
-        ax.set_xlabel(x_label, fontsize=fontsize, labelpad=6)
+        ax.set_xlabel(x_label, fontsize=fontsize, labelpad=5)
         ax.set_ylabel("", fontsize=fontsize)
 
         if title:
-            ax.set_title(title, fontsize=fontsize + 1, pad=10, fontweight="bold")
+            ax.set_title(
+                title,
+                fontsize=fontsize + 0.5,
+                pad=8,
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+            )
 
-        ax.xaxis.grid(True, linestyle="--", color="#E8E8E8", alpha=0.9, zorder=0)
+        ax.xaxis.grid(True, linestyle=":", color="#E2E2E2", alpha=0.85, zorder=0)
         ax.yaxis.grid(True, linestyle=":", color="#F0F0F0", alpha=0.7, zorder=0)
         ax.set_axisbelow(True)
 
-        # Colorbar (p.adjust or equivalent) - compact placement on the right.
-        # shrink/aspect/pad tuned following gseapy/omicverse-style dotplots for clean stacking with size legend.
-        cbar = fig.colorbar(scatter, ax=ax, shrink=0.28, aspect=12, pad=0.02)
+        # Colorbar anchored bottom-right so it never collides with top-right size legend.
+        cbar = fig.colorbar(
+            scatter, ax=ax, shrink=0.32, aspect=14, pad=0.025, anchor=(0.0, 0.0)
+        )
         cbar_label = cbar_from_scale if cbar_from_scale else color_col
-        cbar.set_label(cbar_label, fontsize=max(7, fontsize - 1), rotation=270, labelpad=14)
-        _style_colorbar(cbar, labelsize=max(7, fontsize - 2))
+        cbar.set_label(cbar_label, fontsize=max(6.5, fontsize - 1), rotation=270, labelpad=12)
+        _style_colorbar(cbar, labelsize=max(6.0, fontsize - 2))
 
         # Size legend using proxy artists (keeps accurate representation of our custom _scale_sizes
         # including dot_max / smallest_dot controls, which is more reliable than raw legend_elements).
@@ -2547,25 +2644,14 @@ def compare_dotplot(
             sizes = s_min + (np.nan_to_num(svals, nan=lo) - lo) / (hi - lo) * (s_max - s_min)
 
         # -- colormap. p-value columns are shown as -log10(p) so high=sig ----
-        from matplotlib.colors import LinearSegmentedColormap
-
         is_pval_color = _is_pvalue_color_column(color_c)
         cbar_label = color_c
         if is_pval_color:
             cvals, cbar_label = _enrichment_color_values(cvals, color_c)
         _register_scat_colormaps()
-        if cmap == "auto":
-            # After -log10 transform, red should be the HIGH (significant) end.
-            eff_cmap = (
-                LinearSegmentedColormap.from_list(
-                    "cp_blue_red",
-                    ["#2166AC", "#92C5DE", "#F7F7F7", "#F4A582", "#B2182B"],
-                )
-                if is_pval_color
-                else _DEFAULT_CMAP_SEQUENTIAL
-            )
-        else:
-            eff_cmap = cmap
+        # One-sided -log10(p) must use a sequential perceptually uniform colormap
+        # (never a white-centered diverging map where mid-significance dots vanish).
+        eff_cmap = _DEFAULT_CMAP_SEQUENTIAL if cmap == "auto" else cmap
         finite_c = cvals[np.isfinite(cvals)]
         vmin = float(np.nanmin(finite_c)) if finite_c.size else 0.0
         vmax = float(np.nanmax(finite_c)) if finite_c.size else 1.0
@@ -2586,7 +2672,7 @@ def compare_dotplot(
             _created = False
 
         ax.set_axisbelow(True)
-        ax.grid(True, which="major", linestyle="--", color="#E8E8E8", alpha=0.85, zorder=0)
+        ax.grid(True, which="major", linestyle=":", color="#E2E2E2", alpha=0.85, zorder=0)
         scatter = ax.scatter(
             xs,
             ys,
@@ -2594,8 +2680,8 @@ def compare_dotplot(
             c=cvals,
             cmap=eff_cmap,
             norm=norm,
-            edgecolors="white",
-            linewidths=0.35,
+            edgecolors="#333333",
+            linewidths=0.3,
             alpha=0.95,
             zorder=3,
         )
@@ -2660,12 +2746,14 @@ def compare_dotplot(
         ax.grid(True, which="major", linestyle="--", color="#E8E8E8", alpha=0.85, zorder=0)
         ax.set_axisbelow(True)
 
-        # colorbar
-        cbar = fig.colorbar(scatter, ax=ax, shrink=0.35, aspect=14, pad=0.02)
-        cbar.set_label(cbar_label, fontsize=max(7, fontsize - 1), rotation=270, labelpad=14)
-        _style_colorbar(cbar, labelsize=max(7, fontsize - 2))
+        # colorbar anchored bottom-right so it never collides with top-right size legend
+        cbar = fig.colorbar(
+            scatter, ax=ax, shrink=0.36, aspect=14, pad=0.025, anchor=(0.0, 0.0)
+        )
+        cbar.set_label(cbar_label, fontsize=max(6.5, fontsize - 1), rotation=270, labelpad=12)
+        _style_colorbar(cbar, labelsize=max(6.0, fontsize - 2))
 
-        # size legend
+        # size legend anchored top-right (above colorbar)
         if size_c is not None and finite_s.size and np.nanmax(finite_s) > np.nanmin(finite_s):
             lo, hi = float(np.nanmin(finite_s)), float(np.nanmax(finite_s))
             reps = [lo, (lo + hi) / 2.0, hi]
@@ -2674,19 +2762,19 @@ def compare_dotplot(
             for rv in reps:
                 s_rv = s_min + (rv - lo) / (hi - lo) * (s_max - s_min)
                 handles.append(
-                    ax.scatter([], [], s=s_rv, c=GRAY, edgecolors="white", linewidths=0.4)
+                    ax.scatter([], [], s=s_rv, c=GRAY, edgecolors="#333333", linewidths=0.3)
                 )
-                labels.append(f"{int(rv)}" if size_c == "Count" else f"{rv:.2g}")
+                labels.append(f"{int(round(rv))}" if size_c == "Count" else f"{rv:.2g}")
             ax.legend(
                 handles,
                 labels,
                 title=size_c,
                 loc="upper left",
-                bbox_to_anchor=(1.02, 0.95) if _created else (1.0, 1.0),
+                bbox_to_anchor=(1.02, 1.0) if _created else (1.01, 1.0),
                 frameon=False,
-                labelspacing=1.1,
-                fontsize=max(7, fontsize - 2),
-                title_fontsize=max(7, fontsize - 2),
+                labelspacing=1.0,
+                fontsize=max(6.5, fontsize - 2),
+                title_fontsize=max(6.5, fontsize - 1.5),
             )
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created)
@@ -2839,105 +2927,106 @@ def enrich_upsetplot(
         # Only show intersections with size >=1 (all do) and limit
         inter_sizes = inter_sizes.head(20)
 
-        # Create figure layout
+        # Create figure layout with shared axes so bars and dot matrix align identically
         fig = plt.figure(figsize=figsize, dpi=dpi)
-        # Grid: left set-size bars, top intersection bars, matrix
         gs = fig.add_gridspec(
             2,
             2,
             width_ratios=[1.6, 3.5],
-            height_ratios=[1.2, 3.5],
-            hspace=0.25,
-            wspace=0.08,
+            height_ratios=[1.3, 3.2],
+            hspace=0.14,
+            wspace=0.10,
         )
         ax_set = fig.add_subplot(gs[1, 0])  # set size horizontal bars (left)
         ax_inter = fig.add_subplot(gs[0, 1])  # intersection sizes (top)
-        ax_mat = fig.add_subplot(gs[1, 1])  # matrix
+        ax_mat = fig.add_subplot(gs[1, 1], sharex=ax_inter, sharey=ax_set)  # matrix
+
+        title_fw = mpl.rcParams.get("axes.titleweight", "normal")
+        tick_fs = max(6.0, fontsize - 1.5)
+        val_fs = max(6.0, fontsize - 2.0)
 
         # 1. Set sizes (horizontal bars)
         set_sizes = {cl: len(term_sets[cl]) for cl in clusters_sorted}
+        set_vals = [set_sizes[c] for c in clusters_sorted]
         y_pos = np.arange(len(clusters_sorted))
         ax_set.barh(
             y_pos,
-            [set_sizes[c] for c in clusters_sorted],
+            set_vals,
             color=set_color,
             edgecolor="none",
             height=0.62,
         )
         ax_set.set_yticks(y_pos)
-        ax_set.set_yticklabels(clusters_sorted, fontsize=fontsize - 1)
-        ax_set.invert_yaxis()
+        ax_set.set_yticklabels(clusters_sorted, fontsize=tick_fs)
         ax_set.set_xlabel("Terms per group", fontsize=fontsize)
-        ax_set.set_title("Set size", fontsize=fontsize + 1, fontweight="bold", pad=4)
-        for i, v in enumerate([set_sizes[c] for c in clusters_sorted]):
-            ax_set.text(v + 0.3, i, str(v), va="center", fontsize=fontsize - 2)
-        sns.despine(ax=ax_set, top=True, right=True, left=False)
+        ax_set.set_title("Set size", fontsize=fontsize + 0.5, fontweight=title_fw, pad=4)
+        max_set = max(set_vals) if set_vals else 1
+        ax_set.set_xlim(0, max_set * 1.22)
+        for i, v in enumerate(set_vals):
+            ax_set.text(v + max_set * 0.03, i, str(v), va="center", ha="left", fontsize=val_fs)
+        setup_ax(ax_set, labelsize=fontsize, ticksize=tick_fs)
 
         # 2. Intersection size bars (top)
-        inter_labels = []
-        inter_vals = []
-        for pattern, size in inter_sizes.items():
-            # pattern is tuple of 0/1
-            names = [clusters_sorted[i] for i, v in enumerate(pattern) if v == 1]
-            inter_labels.append("\n".join(names) if names else "∅")
-            inter_vals.append(size)
+        inter_vals = [int(size) for _, size in inter_sizes.items()]
         x = np.arange(len(inter_vals))
-        ax_inter.bar(x, inter_vals, color=intersection_color, edgecolor="none")
+        ax_inter.bar(x, inter_vals, width=0.68, color=intersection_color, edgecolor="none")
         ax_inter.set_ylabel("Intersection size", fontsize=fontsize)
-        ax_inter.set_xticks([])
-        ax_inter.set_title(title, fontsize=fontsize + 2, fontweight="bold", pad=6)
+        ax_inter.set_title(title, fontsize=fontsize + 1, fontweight=title_fw, pad=6)
+        max_inter = max(inter_vals) if inter_vals else 1
+        ax_inter.set_ylim(0, max_inter * 1.18)
         for xi, v in zip(x, inter_vals):
             ax_inter.text(
-                float(xi), float(v) + 0.15, str(int(v)), ha="center", fontsize=fontsize - 2
+                float(xi),
+                float(v) + max_inter * 0.025,
+                str(v),
+                ha="center",
+                va="bottom",
+                fontsize=val_fs,
             )
-        sns.despine(ax=ax_inter, top=True, right=True)
+        setup_ax(ax_inter, labelsize=fontsize, ticksize=tick_fs)
+        ax_inter.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
-        # 3. Matrix (lower right)
+        # 3. Matrix (lower right) with alternating zebra row shading
         ax_mat.set_xlim(-0.5, len(inter_sizes) - 0.5)
-        ax_mat.set_ylim(-0.5, len(clusters_sorted) - 0.5)
-        ax_mat.set_yticks(np.arange(len(clusters_sorted)))
-        # Row identity is shown once, on the vertically-aligned "Set size" panel
-        # to the left. Repeating the group names on the matrix axis collides with
-        # the set-size value labels (e.g. "10" + "down" -> "10down").
-        ax_mat.set_yticklabels([])
+        ax_mat.set_ylim(len(clusters_sorted) - 0.5, -0.5)  # top-to-bottom row order
+        ax_mat.set_yticks(y_pos)
+        ax_mat.tick_params(axis="y", which="both", left=False, labelleft=False)
         ax_mat.set_xticks([])
+        for row_idx in range(0, len(clusters_sorted), 2):
+            ax_mat.axhspan(row_idx - 0.45, row_idx + 0.45, color="#F4F4F4", zorder=0)
 
-        # Draw dots and lines for each shown intersection
+        dot_s = min(95.0, max(36.0, 900.0 / max(len(inter_sizes), 6)))
         for col_idx, (pattern, _) in enumerate(inter_sizes.items()):
             active = [i for i, v in enumerate(pattern) if v == 1]
-            # vertical line connecting active sets for this intersection
-            if active:
+            if len(active) > 1:
                 ax_mat.plot(
                     [col_idx, col_idx],
                     [min(active), max(active)],
                     color=line_color,
-                    lw=1.1,
-                    zorder=1,
+                    lw=1.3,
+                    zorder=2,
                 )
             for row_idx in range(len(clusters_sorted)):
                 if pattern[row_idx] == 1:
                     ax_mat.scatter(
                         col_idx,
                         row_idx,
-                        s=140,
-                        c=dot_color,
-                        zorder=2,
+                        s=dot_s,
+                        color=dot_color,
+                        zorder=3,
                         edgecolors="none",
-                        linewidths=0.0,
                     )
                 else:
                     ax_mat.scatter(
                         col_idx,
                         row_idx,
-                        s=40,
-                        c=inactive_color,
+                        s=dot_s * 0.55,
+                        color=inactive_color,
                         zorder=1,
-                        edgecolors="#AAAAAA",
-                        linewidths=0.3,
+                        edgecolors="none",
                     )
 
         ax_mat.set_xlabel("Intersections (sorted by size)", fontsize=fontsize)
-        ax_mat.invert_yaxis()
         sns.despine(ax=ax_mat, top=True, right=True, bottom=True, left=True)
         ax_mat.tick_params(left=False, bottom=False)
 
@@ -3720,62 +3809,78 @@ def gene_upsetplot(
             2,
             2,
             width_ratios=[1.6, 3.5],
-            height_ratios=[1.2, 3.5],
-            hspace=0.25,
-            wspace=0.08,
+            height_ratios=[1.3, 3.2],
+            hspace=0.14,
+            wspace=0.10,
         )
         ax_set = fig.add_subplot(gs[1, 0])
         ax_inter = fig.add_subplot(gs[0, 1])
-        ax_mat = fig.add_subplot(gs[1, 1])
+        ax_mat = fig.add_subplot(gs[1, 1], sharex=ax_inter, sharey=ax_set)
+
+        title_fw = mpl.rcParams.get("axes.titleweight", "normal")
+        tick_fs = max(6.0, fontsize - 1.5)
+        val_fs = max(6.0, fontsize - 2.0)
 
         # 1. Set sizes (left horizontal bars)
         y_pos = np.arange(len(sets_sorted))
+        set_vals = [set_sizes[c] for c in sets_sorted]
         ax_set.barh(
             y_pos,
-            [set_sizes[c] for c in sets_sorted],
+            set_vals,
             color=set_color,
             edgecolor="none",
             height=0.62,
         )
         ax_set.set_yticks(y_pos)
-        ax_set.set_yticklabels(sets_sorted, fontsize=fontsize - 1)
-        ax_set.invert_yaxis()
+        ax_set.set_yticklabels(sets_sorted, fontsize=tick_fs)
         ax_set.set_xlabel("Genes per set", fontsize=fontsize)
-        ax_set.set_title("Set size", fontsize=fontsize + 1, fontweight="bold", pad=4)
-        for i, v in enumerate([set_sizes[c] for c in sets_sorted]):
-            ax_set.text(v + 0.3, i, str(v), va="center", fontsize=fontsize - 2)
-        sns.despine(ax=ax_set, top=True, right=True, left=False)
+        ax_set.set_title("Set size", fontsize=fontsize + 0.5, fontweight=title_fw, pad=4)
+        max_set = max(set_vals) if set_vals else 1
+        ax_set.set_xlim(0, max_set * 1.22)
+        for i, v in enumerate(set_vals):
+            ax_set.text(v + max_set * 0.03, i, str(v), va="center", ha="left", fontsize=val_fs)
+        setup_ax(ax_set, labelsize=fontsize, ticksize=tick_fs)
 
         # 2. Intersection size bars (top)
         inter_vals = [int(v) for v in inter_sizes.values]
         x = np.arange(len(inter_vals))
         bar_colors = [_color_at(intersection_color, i, len(inter_vals)) for i in x]
-        ax_inter.bar(x, inter_vals, color=bar_colors, edgecolor="none")
+        ax_inter.bar(x, inter_vals, width=0.68, color=bar_colors, edgecolor="none")
         ax_inter.set_ylabel("Intersection", fontsize=fontsize)
-        ax_inter.set_xticks([])
-        ax_inter.set_xlim(-0.5, len(inter_vals) - 0.5)
-        ax_inter.set_title(title, fontsize=fontsize + 2, fontweight="bold", pad=6)
+        ax_inter.set_title(title, fontsize=fontsize + 1, fontweight=title_fw, pad=6)
+        max_inter = max(inter_vals) if inter_vals else 1
+        ax_inter.set_ylim(0, max_inter * 1.18)
         for xi, v in zip(x, inter_vals):
             ax_inter.text(
-                float(xi), float(v), str(int(v)), ha="center", va="bottom", fontsize=fontsize - 2
+                float(xi),
+                float(v) + max_inter * 0.025,
+                str(v),
+                ha="center",
+                va="bottom",
+                fontsize=val_fs,
             )
-        sns.despine(ax=ax_inter, top=True, right=True)
+        setup_ax(ax_inter, labelsize=fontsize, ticksize=tick_fs)
+        ax_inter.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
-        # 3. Matrix (lower right)
+        # 3. Matrix (lower right) with alternating zebra row shading
         ax_mat.set_xlim(-0.5, len(inter_sizes) - 0.5)
-        ax_mat.set_ylim(-0.5, len(sets_sorted) - 0.5)
+        ax_mat.set_ylim(len(sets_sorted) - 0.5, -0.5)
         ax_mat.set_yticks(y_pos)
-        ax_mat.set_yticklabels([])  # row identity shown on the aligned "Set size" panel
+        ax_mat.tick_params(axis="y", which="both", left=False, labelleft=False)
         ax_mat.set_xticks([])
+        for row_idx in range(0, len(sets_sorted), 2):
+            ax_mat.axhspan(row_idx - 0.45, row_idx + 0.45, color="#F4F4F4", zorder=0)
+
+        dot_s = min(95.0, max(36.0, 900.0 / max(len(inter_sizes), 6)))
         for col_idx, pattern in enumerate(inter_sizes.index):
             active = [i for i, v in enumerate(pattern) if v == 1]
-            if active:
+            if len(active) > 1:
                 ax_mat.plot(
                     [col_idx, col_idx],
                     [min(active), max(active)],
                     color=line_color,
-                    lw=1.1,
-                    zorder=1,
+                    lw=1.3,
+                    zorder=2,
                 )
             active_c = _color_at(dot_color, col_idx, len(inter_sizes))
             for row_idx in range(len(sets_sorted)):
@@ -3783,32 +3888,28 @@ def gene_upsetplot(
                     ax_mat.scatter(
                         col_idx,
                         row_idx,
-                        s=140,
-                        c=active_c,
-                        zorder=2,
+                        s=dot_s,
+                        color=active_c,
+                        zorder=3,
                         edgecolors="none",
-                        linewidths=0.0,
                     )
                 else:
                     ax_mat.scatter(
                         col_idx,
                         row_idx,
-                        s=40,
-                        c=inactive_color,
+                        s=dot_s * 0.55,
+                        color=inactive_color,
                         zorder=1,
-                        edgecolors="#AAAAAA",
-                        linewidths=0.3,
+                        edgecolors="none",
                     )
-        ax_mat.set_xlabel("Intersections (sorted by size)", fontsize=fontsize)
-        ax_mat.invert_yaxis()
+        sort_label = "degree" if sort_by == "degree" else "size"
+        ax_mat.set_xlabel(f"Intersections (sorted by {sort_label})", fontsize=fontsize)
         sns.despine(ax=ax_mat, top=True, right=True, bottom=True, left=True)
         ax_mat.tick_params(left=False, bottom=False)
 
-        # gridspec + manual axes trip tight_layout's compatibility warning; the
-        # layout itself is fine, so quiet just that message.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            plt.tight_layout()
+            fig.tight_layout()
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
         return fig, ax_mat
 
@@ -4074,16 +4175,16 @@ def enrich_vennplot(
                     len(region_lines),
                 )
 
-        caption = f"Venn of significant enriched terms (padj < {pval_cutoff:.2g})"
-        if n >= 4:
-            caption += " — see side legend for intersections; prefer upset for dense overlaps"
+        caption = f"Significant enriched terms (adj. P < {pval_cutoff:.2g})"
         ax.text(
             0.5,
-            -1.35,
+            -0.06,
             caption,
             ha="center",
+            va="top",
             transform=ax.transAxes,
-            fontsize=fontsize - 2,
+            fontsize=max(6.5, fontsize - 2),
+            color=INK,
         )
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
@@ -4289,82 +4390,134 @@ def gseaplot(
         if ax is not None:
             logger.warning(
                 "gseaplot creates a 3-panel figure and does not support single `ax`. "
-                "Returning a new figure. For embedding, pass `axes=(ax1, ax2, ax3)` in future or use subplots externally."
+                "Returning a new figure."
             )
-        if ax is None:
-            fig, axes = plt.subplots(
-                3,
-                1,
-                figsize=figsize,
-                dpi=dpi,
-                gridspec_kw={"height_ratios": [0.5, 0.1, 0.4], "hspace": 0.05},
-                sharex=True,
-            )
-            ax1, ax2, ax3 = axes  # RES, hits, ranked
-            _created = True
-        else:
-            fig = ax.figure
-            fig, axes = plt.subplots(3, 1, figsize=figsize, dpi=dpi, sharex=True)
-            ax1, ax2, ax3 = axes
-            _created = True
+        fig, axes = plt.subplots(
+            3,
+            1,
+            figsize=figsize,
+            dpi=dpi,
+            gridspec_kw={"height_ratios": [0.52, 0.12, 0.36], "hspace": 0.06},
+            sharex=True,
+            constrained_layout=True,
+        )
+        ax1, ax2, ax3 = axes  # RES, hits, ranked
+        _created = True
+
+        # Align RES and ranked metric lengths defensively
+        res_arr = np.asarray(RES, dtype=float)
+        rank_vals = np.asarray(ranked.values, dtype=float)
+        n_pts = min(len(res_arr), len(rank_vals))
+        res_arr = res_arr[:n_pts]
+        rank_vals = rank_vals[:n_pts]
+        x = np.arange(n_pts)
 
         # 1. RES curve
-        x = np.arange(len(RES))
         _register_scat_colormaps()
-        ax1.plot(x, RES, color=color, linewidth=1.35, label="Running ES")
-        ax1.axhline(0, color=INK, linewidth=0.5, linestyle="--", alpha=0.7)
-        ax1.fill_between(x, RES, 0, alpha=0.18, color=color)
-        ax1.set_ylabel("Enrichment Score (ES)", fontsize=9)
-        ax1.set_title(title or (used_term or "GSEA Plot"), fontsize=11, fontweight="bold")
-        ax1.legend(loc="upper left", frameon=False, fontsize=8)
-        setup_ax(ax1, labelsize=9, ticksize=8, outward=None)
+        title_fw = mpl.rcParams.get("axes.titleweight", "normal")
+        ax1.plot(x, res_arr, color=color, linewidth=1.35)
+        ax1.axhline(0, color=_DEFAULT_REF_LINE, linewidth=0.6, linestyle="--", alpha=0.8)
+        ax1.fill_between(x, res_arr, 0, alpha=0.14, color=color)
+        ax1.set_ylabel("Enrichment score (ES)", fontsize=8.5)
+        ax1.set_title(title or (used_term or "GSEA"), fontsize=9.5, fontweight=title_fw, pad=5)
+        setup_ax(ax1, labelsize=8.5, ticksize=7.5, outward=None)
+        ax1.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
-        # annotate
-        if not np.isnan(nes):
+        # Clean statistical annotation (skip NaN fields)
+        stat_lines = []
+        if np.isfinite(nes):
+            stat_lines.append(f"NES = {nes:.2f}")
+        if np.isfinite(pval):
+            stat_lines.append(f"P = {pval:.2g}")
+        if np.isfinite(fdr):
+            stat_lines.append(f"FDR = {fdr:.2g}")
+        if stat_lines:
             ax1.text(
                 0.98,
                 0.95,
-                f"NES={nes:.2f}\n p={pval:.3g}\n FDR={fdr:.3g}",
+                "\n".join(stat_lines),
                 transform=ax1.transAxes,
                 ha="right",
                 va="top",
-                fontsize=8,
-                bbox={"boxstyle": "round", "facecolor": "white", "alpha": 0.8},
+                fontsize=7.5,
+                color=INK,
+                bbox={
+                    "boxstyle": "round,pad=0.25",
+                    "facecolor": "white",
+                    "edgecolor": "#D0D0D0",
+                    "linewidth": 0.5,
+                    "alpha": 0.9,
+                },
             )
 
-        # 2. Hits ticks
+        # 2. Hits barcode + rasterized 1D color strip
         ax2.set_ylim(-0.5, 0.5)
+        if n_pts > 0:
+            norm = _make_diverging_norm(rank_vals, vcenter=0.0)
+            strip = rank_vals[np.newaxis, :]
+            ax2.imshow(
+                strip,
+                aspect="auto",
+                cmap=cmap,
+                norm=norm,
+                extent=(-0.5, n_pts - 0.5, -0.5, -0.18),
+                interpolation="nearest",
+                rasterized=True,
+                zorder=1,
+            )
         if hits:
-            ax2.vlines(hits, -0.3, 0.3, colors=color, linewidth=0.55, alpha=0.9)
+            valid_hits = [h for h in hits if 0 <= h < n_pts]
+            if valid_hits:
+                ax2.vlines(valid_hits, -0.15, 0.42, colors=INK, linewidth=0.55, alpha=0.85, zorder=2)
         ax2.set_yticks([])
         ax2.set_ylabel("Hits", fontsize=8, rotation=0, ha="right", va="center")
         sns.despine(ax=ax2, top=True, right=True, left=True, bottom=True)
+        ax2.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
-        # 3. Ranked metric (bar or scatter)
-        rank_vals = ranked.values
-        # color by sign or value
-        norm = Normalize(vmin=min(rank_vals), vmax=max(rank_vals))
-        colors = plt.get_cmap(cmap)(norm(rank_vals))
-        ax3.bar(x, rank_vals, color=colors, width=1.0, edgecolor="none")
-        ax3.axhline(0, color=INK, linewidth=0.5, alpha=0.7)
-        ax3.set_ylabel("Ranked\nmetric", fontsize=8)
-        ax3.set_xlabel("Rank in Ordered Dataset", fontsize=9)
-        ax3.set_xlim(-0.5, len(x) - 0.5)
+        # 3. Ranked metric (bars for small sets; fast fill_between for genome-wide >500 genes)
+        if n_pts > 0:
+            if n_pts <= 500:
+                norm_bar = _make_diverging_norm(rank_vals, vcenter=0.0)
+                bar_colors = plt.get_cmap(cmap)(norm_bar(rank_vals)) if norm_bar is not None else color
+                ax3.bar(
+                    x,
+                    rank_vals,
+                    color=bar_colors,
+                    width=1.0,
+                    edgecolor="none",
+                    **_rasterize_kwargs(),
+                )
+            else:
+                pos_mask = rank_vals >= 0
+                ax3.fill_between(
+                    x, rank_vals, 0, where=pos_mask, color="#C84C3A", alpha=0.55, linewidth=0,
+                    **_rasterize_kwargs(),
+                )
+                ax3.fill_between(
+                    x, rank_vals, 0, where=~pos_mask, color="#3B4992", alpha=0.55, linewidth=0,
+                    **_rasterize_kwargs(),
+                )
+            # Mark zero-cross rank if metric changes sign
+            sign_changes = np.where(np.diff(np.signbit(rank_vals)))[0]
+            if sign_changes.size > 0:
+                zc = int(sign_changes[0])
+                ax3.axvline(zc, color=_DEFAULT_REF_LINE, linestyle=":", linewidth=0.7, alpha=0.9)
+        ax3.axhline(0, color=INK, linewidth=0.5, alpha=0.75)
+        ax3.set_ylabel("Ranked metric", fontsize=8.5)
+        ax3.set_xlabel("Rank in ordered dataset", fontsize=8.5)
+        ax3.set_xlim(-0.5, max(n_pts - 0.5, 0.5))
 
-        # labels for pos/neg
-        len(x) // 2
-        ax3.text(0.02, 0.95, pheno_pos, transform=ax3.transAxes, fontsize=8, color=RED)
-        ax3.text(0.98, 0.05, pheno_neg, transform=ax3.transAxes, ha="right", fontsize=8, color=BLUE)
+        ax3.text(0.02, 0.94, pheno_pos, transform=ax3.transAxes, va="top", ha="left", fontsize=7.5, color="#BB0021")
+        ax3.text(0.98, 0.06, pheno_neg, transform=ax3.transAxes, va="bottom", ha="right", fontsize=7.5, color="#3B4992")
 
-        setup_ax(ax3, labelsize=8, ticksize=7, outward=None)
-        # Thousands of rank positions would otherwise produce smeared tick labels.
+        setup_ax(ax3, labelsize=8.5, ticksize=7.5, outward=None)
         from matplotlib.ticker import MaxNLocator
 
         ax3.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
-        ax3.tick_params(axis="x", labelsize=7)
+        with suppress(Exception):
+            fig.align_ylabels([ax1, ax2, ax3])
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created)
-        # return the main ax (RES) for consistency, or the fig and list
         return fig, ax1
 
 
@@ -4560,6 +4713,8 @@ def volcano_plot(
         if placeholder is not None:
             fig, ax, _created_fig = placeholder
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
+            if return_data:
+                return fig, ax, pd.DataFrame()
             return fig, ax
         if pval_cutoff <= 0 or pval_cutoff >= 1:
             raise ValueError("pval_cutoff must be between 0 and 1 (exclusive).")
@@ -4623,7 +4778,7 @@ def volcano_plot(
                     plot_df, logfc_cutoff=logfc_cutoff, pval_cutoff=pval_cutoff
                 )
                 pt_size = float(s) * point_scale if s is not None else max(8.0, 10.0 * point_scale)
-                for cat in ("Down", "Normal", "Up"):
+                for cat in ("Normal", "Down", "Up"):
                     mask = regulate == cat
                     if not mask.any():
                         continue
@@ -4634,9 +4789,9 @@ def volcano_plot(
                         s=pt_size,
                         c=fill_map[cat],
                         edgecolors=stroke_map[cat],
-                        linewidths=0.35,
-                        alpha=alpha,
-                        zorder=3,
+                        linewidths=0.3,
+                        alpha=alpha * (0.65 if cat == "Normal" else 1.0),
+                        zorder=2 if cat == "Normal" else 3,
                         **_rasterize_kwargs(),
                     )
                 if add_cutoff_lines:
@@ -4694,15 +4849,17 @@ def volcano_plot(
                 else:
                     leg_pos = leg_key.upper()
                     anchor = _GGVOLCANO_LEGEND_ANCHORS.get(leg_pos, _GGVOLCANO_LEGEND_ANCHORS["UL"])
+                    vloc = "upper" if anchor[3] == "top" else "lower"
+                    hloc = "left" if anchor[2] == "left" else "right"
                     ax.legend(
                         handles=legend_handles,
                         title="Regulate",
                         frameon=True,
                         facecolor="white",
                         edgecolor="none",
-                        fontsize=max(8, fontsize - 2),
-                        title_fontsize=max(9, fontsize - 1),
-                        loc="upper left" if anchor[2] == "left" else "upper right",
+                        fontsize=max(6.5, fontsize - 1.5),
+                        title_fontsize=max(7.0, fontsize - 1.0),
+                        loc=f"{vloc} {hloc}",
                         bbox_to_anchor=(anchor[0], anchor[1]),
                         bbox_transform=ax.transAxes,
                     )
@@ -4874,40 +5031,69 @@ def volcano_plot(
             )
 
         _register_scat_colormaps()
+        # Sort so high-signal / significant points draw on top of dense background points.
+        _order = np.argsort(
+            np.nan_to_num(np.asarray(color_values, dtype=float), nan=-np.inf)
+            if colors_for_scatter is None
+            else np.asarray(color_values, dtype=int),
+            kind="mergesort",
+        )
+        plot_df_ord = plot_df.iloc[_order]
+        sizes_ord = np.asarray(sizes)[_order]
+        color_vals_ord = np.asarray(color_values)[_order]
+
         scatter_kwargs = {
-            "x": plot_df["logFC"],
-            "y": plot_df["neg_log_pval"],
-            "s": sizes,
+            "x": plot_df_ord["logFC"],
+            "y": plot_df_ord["neg_log_pval"],
+            "s": sizes_ord,
             "alpha": alpha,
             "zorder": 3,
-            **_scatter_edge_kwargs(),
+            "edgecolors": "#333333",
+            "linewidths": 0.2,
             **_rasterize_kwargs(),
         }
         if colors_for_scatter is not None:
             # Classic up/down/ns: provide explicit color list (do not pass c= together with color=)
             scatter = ax.scatter(
-                c=[colors_for_scatter[int(c)] for c in color_values], **scatter_kwargs
+                c=[colors_for_scatter[int(c)] for c in color_vals_ord], **scatter_kwargs
             )
         else:
-            scatter = ax.scatter(c=color_values, cmap=cmap, **scatter_kwargs)
+            c_arr = np.asarray(color_vals_ord, dtype=float)
+            has_neg = bool(np.isfinite(c_arr).any() and np.nanmin(c_arr) < 0)
+            resolved_cmap = (
+                cmap
+                if (cmap != _DEFAULT_CMAP_DIVERGING or has_neg)
+                else "scat_ScienceRed"
+            )
+            norm = (
+                _make_diverging_norm(c_arr, vcenter=0.0)
+                if (has_neg and resolved_cmap == _DEFAULT_CMAP_DIVERGING)
+                else None
+            )
+            scatter = ax.scatter(c=c_arr, cmap=resolved_cmap, norm=norm, **scatter_kwargs)
 
-        ax.axhline(
-            float(_safe_neg_log10(pval_cutoff)),
-            color=RED,
-            linestyle="--",
-            linewidth=0.8,
-            alpha=0.8,
-            label=f"p_adj = {pval_cutoff}",
-        )
-        ax.axvline(
-            logfc_cutoff,
-            color=RED,
-            linestyle="--",
-            linewidth=0.8,
-            alpha=0.8,
-            label=f"logFC = {logfc_cutoff}",
-        )
-        ax.axvline(-logfc_cutoff, color=BLUE, linestyle="--", linewidth=0.75, alpha=0.7)
+        if add_cutoff_lines:
+            ax.axhline(
+                float(_safe_neg_log10(pval_cutoff)),
+                color=_DEFAULT_REF_LINE,
+                linestyle="--",
+                linewidth=0.65,
+                alpha=0.85,
+            )
+            ax.axvline(
+                logfc_cutoff,
+                color=_DEFAULT_REF_LINE,
+                linestyle="--",
+                linewidth=0.65,
+                alpha=0.85,
+            )
+            ax.axvline(
+                -logfc_cutoff,
+                color=_DEFAULT_REF_LINE,
+                linestyle="--",
+                linewidth=0.65,
+                alpha=0.85,
+            )
 
         # --- gene labeling: top_n + manual genes; respects label_by ---
         label_df = _volcano_collect_labels(
@@ -4927,8 +5113,9 @@ def volcano_plot(
                 str(idx),
                 fontsize=lbl_fs,
                 fontweight="normal",
+                fontstyle="italic",
                 color=INK,
-                bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.75},
+                bbox={"boxstyle": "round,pad=0.12", "fc": "white", "ec": "none", "alpha": 0.78},
             )
             texts.append(txt)
 
@@ -4940,24 +5127,42 @@ def volcano_plot(
             label_repel=label_repel,
         )
 
-        ax.set_xlabel("Log2 Fold Change", fontsize=fontsize)
-        ax.set_ylabel("-Log10(adj. P-value)", fontsize=fontsize)
+        ax.set_xlabel(r"$\log_2$ fold change", fontsize=fontsize)
+        ax.set_ylabel(r"$-\log_{10}(\mathrm{adj.}\ P)$", fontsize=fontsize)
         if title:
-            ax.set_title(title, fontsize=fontsize + 1, pad=8, fontweight="bold")
+            ax.set_title(
+                title,
+                fontsize=fontsize + 0.5,
+                pad=6,
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+            )
 
         if colors_for_scatter is None and cbar_label is not None:
-            cbar = fig.colorbar(scatter, ax=ax, shrink=0.6, pad=0.02, aspect=20)
+            cbar = fig.colorbar(scatter, ax=ax, shrink=0.55, pad=0.025, aspect=22)
             cbar.set_label(
                 cbar_label,
-                fontsize=max(7, fontsize - 1),
+                fontsize=max(6.5, fontsize - 0.5),
                 rotation=270,
-                labelpad=12,
+                labelpad=11,
             )
-            _style_colorbar(cbar, labelsize=max(7, fontsize - 2))
-        else:
-            ax.legend(loc="upper left", frameon=False, fontsize=max(7, fontsize - 1))
+            _style_colorbar(cbar, labelsize=max(6.0, fontsize - 1.5))
+        elif colors_for_scatter is not None:
+            cat_handles = [
+                mpl.lines.Line2D(
+                    [0], [0], marker="o", linestyle="", markersize=4.5,
+                    markerfacecolor=colors_for_scatter[i], markeredgecolor="none", label=lbl,
+                )
+                for i, lbl in enumerate(("Down", "NS", "Up"))
+                if i < len(colors_for_scatter)
+            ]
+            ax.legend(
+                handles=cat_handles,
+                loc="upper left",
+                frameon=False,
+                fontsize=max(6.5, fontsize - 1.5),
+            )
 
-        setup_ax(ax, labelsize=fontsize, ticksize=max(7, fontsize - 2))
+        setup_ax(ax, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
 
         # Note: constrained_layout=True at creation handles colorbar placement cleanly.
         # Avoid tight_layout after colorbar/legends.
@@ -5168,28 +5373,35 @@ def de_summary_barplot(
                 **bar_kw,
             )
             if show_values:
+                up_txt_color = _contrast_text_color(up_color)
+                down_txt_color = _contrast_text_color(down_color)
                 ax.bar_label(
                     up_bars,
                     labels=[_bar_label_nonzero(v) for v in df["up"]],
                     label_type="center",
-                    **label_kw,
+                    fontsize=max(6.5, fontsize - 2),
+                    color=up_txt_color,
                 )
                 ax.bar_label(
                     down_bars,
                     labels=[_bar_label_nonzero(v) for v in df["down"]],
                     label_type="center",
-                    **label_kw,
+                    fontsize=max(6.5, fontsize - 2),
+                    color=down_txt_color,
                 )
-                totals = (df["up"] + df["down"]).to_numpy()
+                totals = (df["up"] + df["down"]).to_numpy(dtype=float)
+                max_tot = float(np.nanmax(totals)) if totals.size and np.isfinite(totals).any() else 1.0
                 for xi, total in zip(x, totals):
+                    if not np.isfinite(total):
+                        continue
                     ax.text(
                         xi,
-                        total,
-                        f"{int(total)}",
+                        total + max_tot * 0.015,
+                        f"{int(round(total))}",
                         ha="center",
                         va="bottom",
-                        fontsize=max(7, fontsize - 1),
-                        fontweight="bold",
+                        fontsize=max(6.5, fontsize - 1.5),
+                        fontweight="normal",
                         color=INK,
                     )
         elif mode_norm == "diverging":
@@ -5229,14 +5441,25 @@ def de_summary_barplot(
                 )
 
         ax.set_xticks(x)
-        ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=max(7, fontsize - 2))
+        rotate_x = len(labels) > 4 or max((len(lbl) for lbl in labels), default=0) > 10
+        ax.set_xticklabels(
+            labels,
+            rotation=35 if rotate_x else 0,
+            ha="right" if rotate_x else "center",
+            fontsize=max(6.5, fontsize - 1.5),
+        )
         ax.set_ylabel("Number of DE genes", fontsize=fontsize)
         if title:
-            ax.set_title(title, fontsize=fontsize + 1, fontweight="bold", pad=8)
+            ax.set_title(
+                title,
+                fontsize=fontsize + 0.5,
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+                pad=6,
+            )
         if mode_norm in ("stacked", "diverging", "grouped"):
             legend_kw = {
                 "frameon": False,
-                "fontsize": max(7, fontsize - 1),
+                "fontsize": max(6.5, fontsize - 1.5),
                 "handlelength": 0.9,
                 "handletextpad": 0.4,
             }
@@ -5244,14 +5467,12 @@ def de_summary_barplot(
                 ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0), **legend_kw)
             else:
                 ax.legend(loc=legend_loc, **legend_kw)
-        setup_ax(ax, labelsize=fontsize, ticksize=max(7, fontsize - 2), grid=False)
+        setup_ax(ax, labelsize=fontsize, ticksize=max(6.5, fontsize - 1.5), grid=False)
         ax.margins(x=max(0.04, 0.6 / max(len(df), 1)))
-        # Value labels (bar_label / totals text) sit above the tallest bar;
-        # "best" cannot see them (matplotlib only scores Line2D/Patch extents
-        # for legend placement), so pad the data range to keep the legend and
-        # any autoscale-triggered elements clear of the top label.
         if show_values:
-            ax.margins(y=0.12)
+            ax.margins(y=0.14)
+        if mode_norm != "diverging":
+            ax.set_ylim(bottom=0)
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         return fig, ax
@@ -5422,57 +5643,76 @@ def group_stat_plot(
 
         x = np.arange(len(groups))
 
+        bar_tops: np.ndarray | None = None
         if kind_norm == "violin":
-            parts = ax.violinplot(
-                values, positions=x, showmeans=False, showmedians=True, widths=0.7
-            )
-            for body, c in zip(parts["bodies"], face_colors):
-                body.set_facecolor(c)
-                body.set_edgecolor("black")
-                body.set_linewidth(0.5)
-                body.set_alpha(0.85)
-                body.set_zorder(2)
-            for key in ("cmedians", "cmins", "cmaxes", "cbars"):
-                if key in parts:
-                    parts[key].set_color("black")
-                    parts[key].set_linewidth(0.7)
+            # Guard groups with <2 points or zero variance (ax.violinplot crashes on KDE)
+            valid_v_idx = [i for i, v in enumerate(values) if v.size >= 2 and np.nanstd(v) > 0]
+            if valid_v_idx:
+                parts = ax.violinplot(
+                    [values[i] for i in valid_v_idx],
+                    positions=x[valid_v_idx],
+                    showmeans=False,
+                    showmedians=True,
+                    showextrema=False,
+                    widths=0.7,
+                )
+                for body, idx in zip(parts["bodies"], valid_v_idx):
+                    body.set_facecolor(face_colors[idx])
+                    body.set_edgecolor("black")
+                    body.set_linewidth(0.5)
+                    body.set_alpha(0.78)
+                    body.set_zorder(2)
+                if "cmedians" in parts:
+                    parts["cmedians"].set_color("black")
+                    parts["cmedians"].set_linewidth(1.0)
+                    parts["cmedians"].set_zorder(4)
+                # Clean Science-style inner IQR bar inside each violin
+                for idx in valid_v_idx:
+                    q25, q75 = np.nanpercentile(values[idx], [25, 75])
+                    ax.plot([x[idx], x[idx]], [q25, q75], color="black", lw=2.2, zorder=3)
+            # Degenerate groups (<2 points or zero variance): draw median tick
+            for idx in range(len(values)):
+                if idx not in valid_v_idx and values[idx].size > 0:
+                    med = float(np.nanmedian(values[idx]))
+                    ax.plot([x[idx] - 0.18, x[idx] + 0.18], [med, med], color="black", lw=1.2, zorder=4)
         elif kind_norm == "box":
             bp = ax.boxplot(
                 values,
                 positions=x,
-                widths=0.55,
+                widths=0.52,
                 patch_artist=True,
                 medianprops={"color": "black", "linewidth": 1.0},
                 flierprops={
                     "marker": "o",
-                    "markersize": 2.5,
+                    "markersize": 2.2,
                     "markerfacecolor": GRAY,
                     "markeredgecolor": "none",
                     "alpha": 0.6,
                 },
-                boxprops={"linewidth": 0.5, "edgecolor": "black"},
+                boxprops={"linewidth": 0.55, "edgecolor": "black"},
                 whiskerprops={"linewidth": 0.6, "color": "black"},
                 capprops={"linewidth": 0.6, "color": "black"},
                 zorder=2,
             )
             for patch, c in zip(bp["boxes"], face_colors):
                 patch.set_facecolor(c)
-                patch.set_alpha(0.85)
+                patch.set_alpha(0.82)
         elif kind_norm == "bar":
             means = np.array([np.mean(v) if v.size else np.nan for v in values])
             sems = np.array(
                 [np.std(v, ddof=1) / np.sqrt(v.size) if v.size > 1 else 0.0 for v in values]
             )
+            bar_tops = means + sems
             ax.bar(
                 x,
                 means,
-                0.6,
+                0.58,
                 yerr=sems,
                 color=face_colors,
                 edgecolor="black",
-                linewidth=0.5,
-                capsize=3,
-                error_kw={"elinewidth": 0.7, "ecolor": "black"},
+                linewidth=0.55,
+                capsize=2.5,
+                error_kw={"elinewidth": 0.65, "ecolor": "black"},
                 zorder=2,
             )
         else:  # strip
@@ -5483,15 +5723,15 @@ def group_stat_plot(
             for xi, v, c in zip(x, values, face_colors):
                 if v.size == 0:
                     continue
-                jitter = rng.uniform(-0.16, 0.16, size=v.size)
+                jitter = rng.uniform(-0.15, 0.15, size=v.size)
                 ax.scatter(
                     xi + jitter,
                     v,
                     s=point_size,
-                    color=c if kind_norm == "strip" else "black",
+                    color=c if kind_norm == "strip" else INK,
                     alpha=point_alpha,
                     edgecolors="none",
-                    zorder=1 if kind_norm != "strip" else 2,
+                    zorder=3,
                     **_rasterize_kwargs(),
                 )
 
@@ -5530,39 +5770,54 @@ def group_stat_plot(
             valid_pairs.append((g1, g2, float(stat)))
 
         if pvals:
-            if multiple_testing and len(pvals) > 1:
+            pvals_arr = np.asarray(pvals, dtype=float)
+            fin_p = np.isfinite(pvals_arr)
+            p_adj = np.full_like(pvals_arr, np.nan)
+            if multiple_testing and int(fin_p.sum()) > 1:
                 from statsmodels.stats.multitest import multipletests
 
-                _, p_adj, _, _ = multipletests(pvals, method=multiple_testing)
+                _, p_adj_fin, _, _ = multipletests(pvals_arr[fin_p], method=multiple_testing)
+                p_adj[fin_p] = p_adj_fin
             else:
-                p_adj = np.asarray(pvals, dtype=float)
+                p_adj[fin_p] = pvals_arr[fin_p]
 
-            all_vals = (
-                np.concatenate([v for v in values if v.size])
-                if any(v.size for v in values)
-                else np.array([0.0])
-            )
-            data_max = float(np.nanmax(all_vals))
-            data_min = float(np.nanmin(all_vals))
+            if kind_norm == "bar" and not show_points and bar_tops is not None and np.isfinite(bar_tops).any():
+                data_max = float(np.nanmax(bar_tops))
+                data_min = min(0.0, float(np.nanmin(bar_tops)))
+            else:
+                all_vals = (
+                    np.concatenate([v for v in values if v.size])
+                    if any(v.size for v in values)
+                    else np.array([0.0])
+                )
+                data_max = float(np.nanmax(all_vals))
+                data_min = float(np.nanmin(all_vals))
             span = max(data_max - data_min, 1e-9)
-            step = span * 0.08
-            y0 = data_max + span * 0.05
+            step = span * 0.11
+            y0 = data_max + span * 0.06
 
-            for i, ((g1, g2, stat), p_raw, p_c) in enumerate(zip(valid_pairs, pvals, p_adj)):
+            # Sort comparisons by span (narrowest brackets lowest) to minimize crossings
+            indexed_pairs = sorted(
+                zip(valid_pairs, pvals_arr, p_adj),
+                key=lambda item: abs(
+                    group_labels.index(str(item[0][0])) - group_labels.index(str(item[0][1]))
+                ),
+            )
+            for i, ((g1, g2, stat), p_raw, p_c) in enumerate(indexed_pairs):
                 x1, x2 = group_labels.index(str(g1)), group_labels.index(str(g2))
                 y = y0 + i * step
-                h = step * 0.25
+                h = step * 0.22
                 ax.plot(
-                    [x1, x1, x2, x2], [y, y + h, y + h, y], color="black", linewidth=0.8, zorder=5
+                    [x1, x1, x2, x2], [y, y + h, y + h, y], color="black", linewidth=0.65, zorder=5
                 )
-                label = _signif_stars(p_c) if sig_format == "stars" else f"p={p_c:.2g}"
+                label = _signif_stars(p_c) if sig_format == "stars" else f"P = {p_c:.2g}"
                 ax.text(
                     (x1 + x2) / 2,
-                    y + h,
+                    y + h + span * 0.01,
                     label,
                     ha="center",
                     va="bottom",
-                    fontsize=max(7, fontsize - 2),
+                    fontsize=max(6.5, fontsize - 2),
                     color="black",
                     zorder=5,
                 )
@@ -5580,11 +5835,22 @@ def group_stat_plot(
             ax.set_ylim(top=y0 + len(valid_pairs) * step + step)
 
         ax.set_xticks(x)
-        ax.set_xticklabels(group_labels, rotation=45, ha="right", fontsize=max(7, fontsize - 2))
+        rotate_x = len(group_labels) > 4 or max((len(lbl) for lbl in group_labels), default=0) > 10
+        ax.set_xticklabels(
+            group_labels,
+            rotation=35 if rotate_x else 0,
+            ha="right" if rotate_x else "center",
+            fontsize=max(6.5, fontsize - 1.5),
+        )
         ax.set_ylabel(ylabel or value_col, fontsize=fontsize)
         if title:
-            ax.set_title(title, fontsize=fontsize + 1, fontweight="bold", pad=8)
-        setup_ax(ax, labelsize=fontsize, ticksize=max(7, fontsize - 2), grid=False)
+            ax.set_title(
+                title,
+                fontsize=fontsize + 0.5,
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+                pad=6,
+            )
+        setup_ax(ax, labelsize=fontsize, ticksize=max(6.5, fontsize - 1.5), grid=False)
         ax.margins(x=max(0.04, 0.6 / max(len(groups), 1)))
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
@@ -5593,11 +5859,10 @@ def group_stat_plot(
         return fig, ax
 
 
-def _contrast_text_color(hex_color: str) -> str:
-    """White text on dark bar fills, dark text on light fills (WCAG-ish luminance)."""
+def _contrast_text_color(color: Any) -> str:
+    """White text on dark bar fills, dark text on light fills (WCAG luminance)."""
     try:
-        h = hex_color.lstrip("#")
-        r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+        r, g, b = mpl.colors.to_rgb(color)
     except Exception:
         return INK
     luminance = 0.299 * r + 0.587 * g + 0.114 * b
@@ -5815,34 +6080,33 @@ def bias_diagnostic_plot(
     title="Bias Correction Diagnostic",
     figsize=_DEFAULT_FIGSIZE_WIDE,
     dpi=_DEFAULT_DPI,
-    fontsize=_DEFAULT_FONTSIZE,
+    fontsize: float | int | None = None,
     show_regression=True,
     point_size=10,
-    raw_color=BLUE,
-    corrected_color=TEAL,
-    trend_color=RED,
+    raw_color="#3B4992",
+    corrected_color="#008280",
+    trend_color="#BB0021",
     axes=None,
     show: bool = True,
     use_style: bool = False,
+    context: str | None = None,
 ):
     """
     Diagnostic plot showing the effect of gene length / intron number bias
-    correction on velocity delta (before vs after).
+    correction on unspliced excess (before vs after), annotated with Spearman
+    rank correlation statistics on both panels.
 
     Supports external `axes` (tuple of two Axes) for embedding in custom figures.
-
-    `point_size`: size for the background gene cloud (default 10, was 15).
-
-    Note
-    ----
-    The left-panel trend line is a **1D** ``linregress`` of raw excess vs
-    ``log1p(gene_length)`` only. The actual bias correction (Huber) jointly fits
-    ``gene_length`` + ``intron_number``. A flat length trend therefore does **not**
-    imply that no correction was needed — inspect residuals and the full
-    diagnostics in ``adata.uns["scatrans"]`` for the multi-covariate fit.
     """
     logger.info("Generating bias correction diagnostic plot...")
     with _style_context_if(use_style):
+        figsize, dpi, fontsize, _ = _resolve_display_params(
+            context,
+            figsize=figsize,
+            dpi=dpi,
+            fontsize=fontsize,
+            default_figsize=_DEFAULT_FIGSIZE_WIDE,
+        )
         delta_col = _excess_delta_col(results_df)
         residual_col = _excess_residual_col(results_df)
         _require_columns(
@@ -5851,13 +6115,25 @@ def bias_diagnostic_plot(
             "bias_diagnostic_plot",
         )
 
-        plot_df = results_df.dropna(
+        plot_df = results_df.copy()
+        for c in (delta_col, residual_col, "gene_length", "intron_number"):
+            plot_df[c] = pd.to_numeric(plot_df[c], errors="coerce")
+        plot_df = plot_df.replace([np.inf, -np.inf], np.nan).dropna(
             subset=[delta_col, residual_col, "gene_length", "intron_number"]
-        ).copy()
+        )
+        plot_df = plot_df[plot_df["gene_length"] >= 0]
+
         if len(plot_df) < 10:
             logger.warning("Too few genes with valid features for diagnostic plot.")
-            # Create a 1x2 placeholder figure to match normal return type (fig, (ax1, ax2))
-            fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize, dpi=dpi)
+            if axes is None:
+                fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize, dpi=dpi)
+                _created_empty = True
+            else:
+                if len(axes) != 2 or not all(isinstance(a, mpl.axes.Axes) for a in axes):
+                    raise ValueError("axes must be a sequence of exactly two matplotlib Axes")
+                ax1, ax2 = axes[0], axes[1]
+                fig = ax1.figure
+                _created_empty = False
             for a in (ax1, ax2):
                 a.text(
                     0.5,
@@ -5866,10 +6142,12 @@ def bias_diagnostic_plot(
                     ha="center",
                     va="center",
                     transform=a.transAxes,
-                    fontsize=9,
+                    fontsize=max(7.0, fontsize - 1),
                 )
                 a.axis("off")
-            _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
+            _save_and_maybe_show(
+                fig, save_path=save_path, dpi=dpi, show=show, created=_created_empty
+            )
             return fig, (ax1, ax2)
 
         if axes is None:
@@ -5885,9 +6163,25 @@ def bias_diagnostic_plot(
             ax1 = axes[0]
             ax2 = axes[1]
 
+        from scipy.stats import linregress, spearmanr
+
+        def _fmt_corr(xv, yv) -> str | None:
+            try:
+                rho, pval = spearmanr(xv, yv)
+                if not np.isfinite(rho):
+                    return None
+                p_str = "P < 1e-4" if pval < 1e-4 else f"P = {pval:.3g}"
+                return f"Spearman $\\rho$ = {rho:.2f}\n{p_str}"
+            except Exception:
+                return None
+
+        title_fw = mpl.rcParams.get("axes.titleweight", "normal")
+        x = np.log1p(plot_df["gene_length"].to_numpy(dtype=float))
+        y_raw = plot_df[delta_col].to_numpy(dtype=float)
+        y_res = plot_df[residual_col].to_numpy(dtype=float)
+        x_line = np.linspace(float(x.min()), float(x.max()), 100)
+
         # Left: Before correction
-        x = np.log1p(plot_df["gene_length"])
-        y_raw = plot_df[delta_col]
         ax1.scatter(
             x,
             y_raw,
@@ -5898,40 +6192,37 @@ def bias_diagnostic_plot(
             **_rasterize_kwargs(),
         )
         if show_regression:
-            from scipy.stats import linregress
-
             try:
                 slope, intercept, _, _, _ = linregress(x, y_raw)
-                x_line = np.linspace(x.min(), x.max(), 100)
                 ax1.plot(
                     x_line,
                     slope * x_line + intercept,
-                    "--",
+                    "-",
                     color=trend_color,
-                    lw=1.1,
-                    label="Trend (raw)",
+                    lw=1.2,
+                    label="Linear trend (length)",
                 )
             except Exception:
                 pass
-        ax1.set_xlabel("log1p(Gene Length)", fontsize=fontsize)
-        ax1.set_ylabel("Unspliced excess delta (raw)", fontsize=fontsize)
-        ax1.set_title("Before Bias Correction", fontsize=fontsize + 1, fontweight="bold")
-        # Clarify that the drawn trend is 1D length-only (actual fit uses length+intron)
-        ax1.text(
-            0.02,
-            0.02,
-            "Trend: length only\n(fit uses length+intron)",
-            transform=ax1.transAxes,
-            ha="left",
-            va="bottom",
-            fontsize=max(7, fontsize - 3),
-            color=GRAY,
-        )
-        ax1.legend(frameon=False, fontsize=max(7, fontsize - 2))
-        setup_ax(ax1, labelsize=fontsize, ticksize=max(7, fontsize - 2))
+            ax1.legend(loc="upper right", frameon=False, fontsize=max(6.5, fontsize - 1.5))
+        corr_raw = _fmt_corr(x, y_raw)
+        if corr_raw:
+            ax1.text(
+                0.03,
+                0.96,
+                corr_raw,
+                transform=ax1.transAxes,
+                ha="left",
+                va="top",
+                fontsize=max(6.5, fontsize - 1.5),
+                color=INK,
+            )
+        ax1.set_xlabel(r"$\ln(\mathrm{gene\ length} + 1)$", fontsize=fontsize)
+        ax1.set_ylabel("Unspliced excess (raw)", fontsize=fontsize)
+        ax1.set_title("Before bias correction", fontsize=fontsize + 0.5, fontweight=title_fw)
+        setup_ax(ax1, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
 
         # Right: After correction
-        y_res = plot_df[residual_col]
         ax2.scatter(
             x,
             y_res,
@@ -5941,16 +6232,40 @@ def bias_diagnostic_plot(
             edgecolors="none",
             **_rasterize_kwargs(),
         )
-        ax2.axhline(0, color=trend_color, linestyle="--", lw=0.9, alpha=0.8)
-        ax2.set_xlabel("log1p(Gene Length)", fontsize=fontsize)
-        ax2.set_ylabel("Unspliced excess residual (bias-corrected)", fontsize=fontsize)
-        ax2.set_title("After Bias Correction", fontsize=fontsize + 1, fontweight="bold")
-        setup_ax(ax2, labelsize=fontsize, ticksize=max(7, fontsize - 2))
+        ax2.axhline(0, color=_DEFAULT_REF_LINE, linestyle="--", lw=0.75, alpha=0.85, label="Zero")
+        if show_regression:
+            try:
+                slope2, intercept2, _, _, _ = linregress(x, y_res)
+                ax2.plot(
+                    x_line,
+                    slope2 * x_line + intercept2,
+                    "-",
+                    color=trend_color,
+                    lw=1.2,
+                    label="Linear trend (residual)",
+                )
+            except Exception:
+                pass
+            ax2.legend(loc="upper right", frameon=False, fontsize=max(6.5, fontsize - 1.5))
+        corr_res = _fmt_corr(x, y_res)
+        if corr_res:
+            ax2.text(
+                0.03,
+                0.96,
+                corr_res,
+                transform=ax2.transAxes,
+                ha="left",
+                va="top",
+                fontsize=max(6.5, fontsize - 1.5),
+                color=INK,
+            )
+        ax2.set_xlabel(r"$\ln(\mathrm{gene\ length} + 1)$", fontsize=fontsize)
+        ax2.set_ylabel("Unspliced residual (bias-corrected)", fontsize=fontsize)
+        ax2.set_title("After bias correction", fontsize=fontsize + 0.5, fontweight=title_fw)
+        setup_ax(ax2, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
 
         if title:
-            fig.suptitle(title, fontsize=fontsize + 2, fontweight="bold", y=1.02)
-
-        # constrained_layout handles the two-panel + suptitle cleanly.
+            fig.suptitle(title, fontsize=fontsize + 1.0, fontweight=title_fw)
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         return fig, axes
@@ -6545,32 +6860,34 @@ def active_score_rankplot(
 
         # Gradient coloring by score (journal sequential map)
         _register_scat_colormaps()
-        vmin = float(plot_df["active_score"].min())
-        vmax = float(plot_df["active_score"].max())
+        scores = plot_df["active_score"].to_numpy(dtype=float)
+        labels = [str(idx) for idx in plot_df.index]
+        y_pos = np.arange(len(plot_df))
+        vmin = float(np.nanmin(scores))
+        vmax = float(np.nanmax(scores))
         if vmin == vmax:
             vmax = vmin + 1e-9  # avoid singular Normalize when all scores identical
         norm = Normalize(vmin=vmin, vmax=vmax)
         _cmap = plt.get_cmap(_DEFAULT_CMAP_SEQUENTIAL)
-        colors = [_cmap(float(v)) for v in norm(plot_df["active_score"].to_numpy(dtype=float))]
+        colors = [_cmap(float(v)) for v in norm(scores)]
 
-        bars = sns.barplot(
-            data=plot_df,
-            y=plot_df.index,
-            x="active_score",
-            ax=ax,
-            palette=colors,
-            hue=plot_df.index,
-            legend=False,
-            edgecolor="white",
-            linewidth=0.4,
+        patches = ax.barh(
+            y_pos,
+            scores,
+            height=0.72,
+            color=colors,
+            edgecolor="none",
         )
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(labels, fontstyle="italic")
+        ax.invert_yaxis()  # rank #1 at top
 
-        # Add value labels on bars (clean, small). Use data range for offset (works for negative scores too).
-        score_min = plot_df["active_score"].min()
-        score_max = plot_df["active_score"].max()
-        x_range = (score_max - score_min) if score_max > score_min else 1.0
+        # Add value labels on bars with right-margin padding so labels never clip.
+        score_min = float(np.nanmin(scores))
+        score_max = float(np.nanmax(scores))
+        x_range = (score_max - score_min) if score_max > score_min else max(abs(score_max), 1.0)
         offset = 0.02 * x_range
-        for bar, val in zip(bars.patches, plot_df["active_score"]):
+        for bar, val in zip(patches, scores):
             if val >= 0:
                 x = val + offset
                 ha = "left"
@@ -6583,21 +6900,22 @@ def active_score_rankplot(
                 f"{val:.2f}",
                 va="center",
                 ha=ha,
-                fontsize=max(7, fontsize - 2),
+                fontsize=max(6.0, fontsize - 2),
                 color=INK,
             )
 
-        ax.set_xlabel("Active Score", fontsize=fontsize)
-        ax.tick_params(axis="y", labelsize=_gene_label_fontsize(label_fontsize, fontsize))
-        ax.tick_params(axis="x", labelsize=max(7, fontsize - 1))
+        ax.margins(x=0.14)
+        ax.set_xlabel("Active score", fontsize=fontsize)
         ax.set_ylabel("")
         ax.set_title(
-            kwargs.get("title", "Top Active Drivers (rank)"),
-            fontsize=fontsize + 1,
-            pad=8,
-            fontweight="bold",
+            kwargs.get("title", "Top active drivers"),
+            fontsize=fontsize + 0.5,
+            pad=6,
+            fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
         )
-        setup_ax(ax, labelsize=fontsize, ticksize=max(7, fontsize - 2))
+        setup_ax(ax, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
+        # Apply explicit y-tick label_fontsize AFTER setup_ax so it is never overwritten.
+        ax.tick_params(axis="y", labelsize=_gene_label_fontsize(label_fontsize, fontsize))
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created)
         return fig, ax
@@ -6738,14 +7056,41 @@ def active_genes_heatmap(
             return fig, ax
 
 
+def set_science_style(**kwargs):
+    """Apply Science / AAAS journal preset (Helvetica/Nimbus Sans, 7–8 pt, AAAS palette).
+
+    Accepts the same kwargs as :func:`set_style`.
+    """
+    defaults = {
+        "palette_name": "science",
+        "linewidth": 0.6,
+        "labelsize": 8.0,
+        "titlesize": 8.5,
+        "ticksize": 7.0,
+        "legendsize": 7.0,
+        "title_fontweight": "normal",
+    }
+    defaults.update(kwargs)
+    return set_style(**defaults)
+
+
 def set_nature_style(**kwargs):
-    """Apply Nature-inspired journal style (ggsci NPG palette + cnsplots rc).
+    """Apply Nature single-column journal style (ggsci NPG palette, 6–8 pt, 0.5 pt spines).
 
     Backward-compatible alias that defaults ``palette_name="nature"``.
     Accepts the same kwargs as :func:`set_style`.
     """
-    kwargs.setdefault("palette_name", "nature")
-    return set_style(**kwargs)
+    defaults = {
+        "palette_name": "nature",
+        "linewidth": 0.5,
+        "labelsize": 7.0,
+        "titlesize": 8.0,
+        "ticksize": 6.0,
+        "legendsize": 6.0,
+        "title_fontweight": "normal",
+    }
+    defaults.update(kwargs)
+    return set_style(**defaults)
 
 
 def velocity_phase_portraits(
@@ -6789,6 +7134,8 @@ def velocity_phase_portraits(
     """
     import math
 
+    if isinstance(genes, str):
+        genes = [genes]
     genes = list(genes)[:max_genes]
     if not genes:
         logger.warning("No genes provided for phase portraits.")
@@ -6904,16 +7251,21 @@ def velocity_phase_portraits(
                     pass
             else:
                 ax.scatter(s, u, c=TEAL, s=7, alpha=0.55, edgecolors="none", **_rasterize_kwargs())
-            ax.set_xlabel("Spliced", fontsize=9)
-            ax.set_ylabel("Unspliced", fontsize=9)
-            ax.set_title(str(g), fontsize=10, fontweight="bold")
-            setup_ax(ax, labelsize=9, ticksize=8)
+            ax.set_xlabel("Spliced", fontsize=8)
+            ax.set_ylabel("Unspliced", fontsize=8)
+            ax.set_title(
+                str(g),
+                fontsize=8.5,
+                fontstyle="italic",
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+            )
+            setup_ax(ax, labelsize=8, ticksize=7)
 
         # Hide unused subplots
         for j in range(i + 1, len(axes)):
             axes[j].axis("off")
 
-        # Add a figure-level legend when coloring by groupby (outside the subplots grid)
+        # Add a figure-level legend cleanly outside the subplots grid (never overlaps panels)
         if groupby and groupby in adata.obs:
             try:
                 from matplotlib.lines import Line2D
@@ -6927,7 +7279,7 @@ def velocity_phase_portraits(
                         groupby,
                     )
                 legend_colors = colors_from_uns(
-                    adata, groupby, categories=groups, palette_name="nature"
+                    adata, groupby, categories=groups, palette_name="science"
                 )
                 handles = [
                     Line2D(
@@ -6935,12 +7287,12 @@ def velocity_phase_portraits(
                         [0],
                         marker="o",
                         color="w",
-                        markerfacecolor=legend_colors[i % len(legend_colors)],
+                        markerfacecolor=legend_colors[idx % len(legend_colors)],
                         markersize=5,
                         linestyle="None",
-                        label=str(g),
+                        label=str(grp),
                     )
-                    for i, g in enumerate(groups[: min(20, len(groups))])
+                    for idx, grp in enumerate(groups[: min(20, len(groups))])
                 ]
                 if pd.isna(adata.obs[groupby]).any():
                     handles.append(
@@ -6957,15 +7309,28 @@ def velocity_phase_portraits(
                     )
                 if handles:
                     legend_labels: list[str] = [str(h.get_label()) for h in handles]
-                    fig.legend(
-                        handles,
-                        legend_labels,
-                        loc="upper right",
-                        frameon=False,
-                        fontsize=8,
-                        title=str(groupby),
-                        bbox_to_anchor=(0.98, 0.98),
-                    )
+                    try:
+                        fig.legend(
+                            handles,
+                            legend_labels,
+                            loc="outside upper center",
+                            ncol=min(len(handles), 5),
+                            frameon=False,
+                            fontsize=7.5,
+                            title=str(groupby),
+                            title_fontsize=8,
+                        )
+                    except ValueError:
+                        # Matplotlib < 3.6 fallback
+                        fig.legend(
+                            handles,
+                            legend_labels,
+                            loc="upper left",
+                            frameon=False,
+                            fontsize=7.5,
+                            title=str(groupby),
+                            bbox_to_anchor=(1.01, 1.0),
+                        )
             except Exception:
                 # Legend is nice-to-have; never let it break the phase portraits
                 pass
@@ -7022,10 +7387,29 @@ def gamma_shrinkage_plot(
         else:
             plot_x_col = None
 
-        plot_df = plot_df.dropna(subset=["gamma_shrinkage_weight"])
+        plot_df = plot_df.replace([np.inf, -np.inf], np.nan).dropna(
+            subset=["gamma_shrinkage_weight"]
+        )
+        if plot_x_col is not None:
+            plot_df = plot_df.dropna(subset=[plot_x_col])
+            plot_df = plot_df[plot_df[plot_x_col] >= 0]
         if plot_df.empty:
-            fig, ax = _empty_placeholder_fig("No valid gamma_shrinkage_weight values")
-            _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
+            if ax is None:
+                fig, ax = _empty_placeholder_fig(
+                    "No valid gamma_shrinkage_weight values", figsize=figsize, dpi=dpi
+                )
+                _created_empty = True
+            else:
+                fig = ax.figure
+                ax.text(
+                    0.5, 0.5, "No valid gamma_shrinkage_weight values",
+                    ha="center", va="center", transform=ax.transAxes, fontsize=8,
+                )
+                ax.axis("off")
+                _created_empty = False
+            _save_and_maybe_show(
+                fig, save_path=save_path, dpi=dpi, show=show, created=_created_empty
+            )
             return fig, ax
 
         if ax is None:
@@ -7036,40 +7420,50 @@ def gamma_shrinkage_plot(
             _created = False
 
         x_vals = (
-            np.log1p(plot_df[plot_x_col].values)
+            np.log1p(plot_df[plot_x_col].to_numpy(dtype=float))
             if plot_x_col is not None
             else np.arange(len(plot_df))
         )
-        y_vals = plot_df["gamma_shrinkage_weight"].values
+        y_vals = plot_df["gamma_shrinkage_weight"].to_numpy(dtype=float)
 
         c_vals = None
         if "effective_gamma" in plot_df.columns:
-            c_vals = pd.to_numeric(plot_df["effective_gamma"], errors="coerce").values
+            cand = pd.to_numeric(plot_df["effective_gamma"], errors="coerce").to_numpy(dtype=float)
+            if np.isfinite(cand).any():
+                c_vals = cand
 
+        _register_scat_colormaps()
         scatter = ax.scatter(
             x_vals,
             y_vals,
             c=c_vals if c_vals is not None else color,
             cmap=cmap if c_vals is not None else None,
-            s=12,
-            alpha=0.65,
+            s=10,
+            alpha=0.7,
             edgecolors="none",
             **_rasterize_kwargs(),
         )
         if c_vals is not None:
-            cbar = fig.colorbar(scatter, ax=ax, shrink=0.75, pad=0.02)
-            cbar.set_label("effective_gamma", fontsize=9)
+            cbar = fig.colorbar(scatter, ax=ax, shrink=0.6, pad=0.025, aspect=22)
+            cbar.set_label(r"Effective $\gamma$", fontsize=8, rotation=270, labelpad=11)
+            _style_colorbar(cbar, labelsize=7)
 
-        ax.set_xlabel(
-            f"log1p({plot_x_col})" if plot_x_col is not None else "gene index",
-            fontsize=11,
-            fontweight="bold",
+        xlabel = (
+            r"$\ln(\mathrm{total\ U+S\ counts} + 1)$"
+            if plot_x_col == "total_us_counts"
+            else (f"ln({plot_x_col} + 1)" if plot_x_col is not None else "Gene index")
         )
-        ax.set_ylabel("Shrinkage weight (w)", fontsize=11, fontweight="bold")
+        ax.set_xlabel(xlabel, fontsize=8.5)
+        ax.set_ylabel(r"Shrinkage weight ($w$)", fontsize=8.5)
         ax.set_ylim(-0.02, 1.02)
         if title:
-            ax.set_title(title, fontsize=12, fontweight="bold", pad=10)
-        sns.despine(ax=ax)
+            ax.set_title(
+                title,
+                fontsize=9,
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+                pad=6,
+            )
+        setup_ax(ax, labelsize=8.5, ticksize=7.5)
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created)
         return fig, ax
@@ -7078,6 +7472,7 @@ def gamma_shrinkage_plot(
 # Public plotting surface (keeps typing / matplotlib helpers out of casual dir())
 __all__ = [
     "set_style",
+    "set_science_style",
     "set_nature_style",
     "style_context",
     "set_vector_friendly",

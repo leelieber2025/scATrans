@@ -50,6 +50,8 @@ global-exclude *.egg-info/*
 global-exclude *.h5ad
 global-exclude *.zip
 global-exclude .DS_Store
+global-exclude .ipynb_checkpoints/*
+global-exclude *-checkpoint.py
 prune docs/.ipynb_checkpoints
 prune docs/tutorials/.ipynb_checkpoints
 prune packaging/bioconda/recipes/scatrans/.ipynb_checkpoints

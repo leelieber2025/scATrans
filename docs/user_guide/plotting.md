@@ -65,18 +65,20 @@ scat.pl.get_vector_friendly()  # current setting
 
 Defaults are tuned for notebooks and docs, not full-page journal panels:
 
-| Knob | Default | Paper / export |
-|------|---------|----------------|
-| `dpi` | **150** (figure) | `context="paper"` → 300, or set `dpi=` |
-| `figsize` | modest (~6×4.5) | `context="paper"` → ~8×6 |
-| `fontsize` / gene labels | **10** / **8**, normal weight | larger under `context="paper"` |
+| Knob | Default | Paper / Science export |
+|------|---------|------------------------|
+| `dpi` | **150** (figure) | `context="paper"` / `"science"` → 300, or set `dpi=` |
+| `figsize` | modest (~6×4.5) | `context="paper"` → ~7.2×5.4; `context="science"` → ~3.5×2.8 |
+| `fontsize` / gene labels | **10** / **8**, normal weight | `context="science"` → 8 / 6.5 pt; italic gene symbols |
 | `top_n` (comet / volcano) | **8** / **6** | raise if you want more labels |
-| `save_path` | — | always ≥**300** dpi on disk; PDF/SVG keep editable text |
+| `save_path` | — | always ≥**300** dpi on disk; PDF/SVG keep editable TrueType / `<text>` |
 
 ```python
-scat.pl.volcano_plot(all_results)                 # notebook defaults
-scat.pl.volcano_plot(all_results, context="paper")  # larger fonts / dpi=300
-scat.pl.volcano_plot(all_results, save_path="fig.pdf")  # vector PDF, editable type
+scat.pl.set_science_style()                              # AAAS / Science preset (Arial/Helvetica, editable text)
+scat.pl.volcano_plot(all_results)                        # notebook defaults
+scat.pl.volcano_plot(all_results, context="science")     # Science compact panel (3.5×2.8 in, dpi=300)
+scat.pl.volcano_plot(all_results, context="paper")       # full-width paper panel (dpi=300)
+scat.pl.volcano_plot(all_results, save_path="fig.pdf")   # vector PDF, editable TrueType text
 fig, ax = scat.pl.volcano_plot(all_results, show=False)
 scat.pl.savefig(fig, "fig.pdf")  # same contract if you save the Figure yourself
 ```
@@ -89,16 +91,20 @@ Dense tables without `s=` log a warning suggesting fixed small points.
 
 ## Plotting style
 
-Journal-inspired defaults (fine black spines, compact ticks, curated
-palettes). Spines are **flush** with the data box by default — no floating
-gap at the lower-left. Optional floating axes remain available via
-`setup_ax(..., outward=4)`.
+Publication-ready **Science / AAAS** defaults (crisp 0.6 pt black spines, short
+outward ticks, regular-weight labels and titles, common English sans-serif font
+stack `Arial` → `Helvetica` → `Liberation Sans` / `Nimbus Sans` with matching
+sans-serif `mathtext`, and editable TrueType PDF / `<text>` SVG export). Spines
+are **flush** with the data box by default — no floating gap at the lower-left.
+Optional floating axes remain available via `setup_ax(..., outward=4)`.
 
 ```python
 import scatrans as scat
-scat.pl.set_style(palette_name="nature")   # once early (opt-in)
-# or (to limit scope):
-with scat.pl.style_context(palette_name="nature", linewidth=0.5):
+scat.pl.set_science_style()                # Science / AAAS preset (7–8.5 pt, AAAS palette)
+scat.pl.set_nature_style()                 # Nature single-column preset (6–8 pt, NPG palette)
+scat.pl.set_style(palette_name="science")  # customizable base style
+# or (to limit scope without mutating global rcParams):
+with scat.pl.style_context(palette_name="science", linewidth=0.6):
     scat.pl.comet_plot(...)         # inside block or pass use_style=True
 # Default for pl.* functions is use_style=False (prevents surprising rcParams changes in notebooks).
 
@@ -107,13 +113,17 @@ fig, ax = scat.pl.comet_plot(all_results, show=False)
 scat.pl.setup_ax(ax, outward=4)     # only if you want the gap
 ```
 
-Helpers: `palette` / `list_palettes`, `get_cmap` (`scat_BuRd`,
-`scat_YlGnBu`, `scat_YlOrRd`), `setup_ax`, `add_panel_label`. Qualitative
-sets include `nature`, `cell`, `science`, `okabe_ito`, and domain sets
-`volcano` / `mechanism`. Continuous defaults are `scat_BuRd` (diverging)
-and `scat_YlGnBu` (sequential). The visualization tutorial shows every
-set as a strip and wires `cmap=` / `fills=` / `set_color=` into the
-plotters: {doc}`../tutorials/t_synthetic_visualization`.
+Helpers: `palette` / `list_palettes`, `get_cmap` (`scat_ScienceBlue`,
+`scat_ScienceRed`, `scat_BuRd`, `scat_YlGnBu`, `scat_YlOrRd`), `setup_ax`,
+`add_panel_label`. Qualitative sets include `science`, `nature`, `cell`,
+`okabe_ito`, `tol_bright`, `tol_muted`, and domain sets `volcano` /
+`mechanism`. Continuous defaults use `scat_ScienceBlue` / `scat_ScienceRed`
+(high-contrast sequential maps for unipolar metrics such as $-\log_{10}(\mathrm{adj.}\ P)$
+and positive `active_score`) and `scat_BuRd` (diverging map centered at zero via
+`TwoSlopeNorm` for signed metrics such as `unspliced_excess_residual` and `NES`).
+The visualization tutorial shows every set as a strip and wires `cmap=` /
+`fills=` / `set_color=` into the plotters:
+{doc}`../tutorials/t_synthetic_visualization`.
 
 `pl.MECHANISM_CLASS_COLORS` is a fixed `{label: hex}` mapping (same hexes as
 the `"mechanism"` qualitative palette) for `mechanism_class` values
@@ -132,11 +142,13 @@ so multipanel layouts do not clip an exterior legend.
 
 ## Main plotting functions
 
-- `scat.pl.comet_plot(results_df, top_n=8, point_scale=1.0, min_size=2, max_size=180, s=None, ...)`
+- `scat.pl.comet_plot(results_df, top_n=8, point_scale=1.0, min_size=8, max_size=90, s=None, ...)`
   log fold change versus bias-corrected unspliced excess residual
-  (`unspliced_excess_residual`), sized and colored by score magnitude.
-  - `s=3` (or 1–5): fixed small point size.
-  - `point_scale=0.2` + `min_size=1`: smaller background points under variable sizing.
+  (`unspliced_excess_residual`), sized and colored by score magnitude
+  (automatically uses sequential `scat_ScienceRed` for non-negative scores and
+  zero-centered `scat_BuRd` when negative scores are present).
+  - `s=12` (or 4–15): fixed point size.
+  - `point_scale=0.5` + `min_size=4`: smaller points under quantile-rescaled variable sizing.
 
 - `scat.pl.volcano_plot(results_df, top_n=6, label_genes=None, style="auto", ...)`
   2D volcano (logFC vs. -log10(p_adj)).
@@ -148,7 +160,8 @@ so multipanel layouts do not clip an exterior legend.
 
 - `scat.pl.bias_diagnostic_plot(results_df, point_size=10, ...)`
   Before/after view of the effect of length+intron bias correction on the
-  velocity delta. `point_size` controls the gene cloud density.
+  unspliced excess, annotated with Spearman $\rho$ and $P$ values and linear
+  trendlines on both panels. `point_size` controls the gene cloud density.
 
 - `scat.pl.de_summary_barplot(summary, mode="stacked", ...)` — bar chart of
   up/down-regulated gene counts across groups, e.g. the `.summary` table from
@@ -288,10 +301,10 @@ so multipanel layouts do not clip an exterior legend.
   with `cmap=` (when `effective_gamma` is present) or `color=` (single-color
   fallback).
 
-- `scat.pl.set_style()` and `scat.pl.style_context()` — default figure
-  style (vector fonts, minimal ink, etc.).
-
-- `scat.pl.set_nature_style()` (legacy alias for `set_style`).
+- `scat.pl.set_style()`, `scat.pl.set_science_style()`, `scat.pl.set_nature_style()`,
+  and `scat.pl.style_context()` — publication figure styles (common English
+  sans-serif fonts `Arial`/`Helvetica`, matching sans-serif `mathtext`, crisp
+  black spines/ticks, editable TrueType PDF & `<text>` SVG export).
 
 - `scat.pl.savefig(fig, path)` — save a matplotlib Figure with the same
   vector-text contract as `save_path=` (TrueType in PDF/PS; SVG as text).

@@ -311,9 +311,10 @@ def _simplify_by_pathway_denester(
                 intersection_size,
                 size_current,
             )
+            degs_in_intersection_test = len(test["degs"] & shared_genes)
             reverse_result = _comb_comb_comb(
                 degs_in_test,
-                degs_in_intersection_current,
+                degs_in_intersection_test,
                 intersection_size,
                 size_test,
             )

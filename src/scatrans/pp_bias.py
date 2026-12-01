@@ -449,7 +449,7 @@ def add_gene_features(
             with _open_package_data(pkg_filename) as resolved:
                 logger.info("Resolved package data file: %s", resolved)
                 gf = pd.read_parquet(resolved).set_index("gene_name")
-        except Exception as exc:
+        except FileNotFoundError as exc:
             available = list_available_gene_features(verbose=False)
             raise FileNotFoundError(
                 f"Gene features file not found inside package data: {pkg_filename}\n"
@@ -472,8 +472,8 @@ def add_gene_features(
     gf = gf[gf.index.astype(str).str.len() > 0]
     gf = gf[~gf.index.duplicated(keep="first")]
 
-    adata.var["gene_length"] = gf["gene_length"].reindex(adata.var_names)
-    adata.var["intron_number"] = gf["intron_number"].reindex(adata.var_names)
+    adata.var["gene_length"] = gf["gene_length"].reindex(adata.var_names).to_numpy()
+    adata.var["intron_number"] = gf["intron_number"].reindex(adata.var_names).to_numpy()
 
     valid_count = int(adata.var["gene_length"].notna().sum())
     logger.info("Successfully mapped features for %d out of %d genes.", valid_count, adata.n_vars)
