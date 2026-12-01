@@ -895,7 +895,11 @@ def setup_ax(
     ax.xaxis.label.set_color("black")
     ax.yaxis.label.set_color("black")
     if ax.get_title():
-        fw = mpl.rcParams.get("axes.titleweight", "normal") if title_fontweight is None else title_fontweight
+        fw = (
+            mpl.rcParams.get("axes.titleweight", "normal")
+            if title_fontweight is None
+            else title_fontweight
+        )
         ax.title.set_fontweight(fw)
         ax.title.set_color("black")
     ax.grid(grid)
@@ -1453,7 +1457,11 @@ def comet_plot(
             if cmap is not None
             else (_DEFAULT_CMAP_DIVERGING if has_neg else "scat_ScienceRed")
         )
-        norm = _make_diverging_norm(scores_arr, vcenter=0.0) if (has_neg and resolved_cmap == _DEFAULT_CMAP_DIVERGING) else None
+        norm = (
+            _make_diverging_norm(scores_arr, vcenter=0.0)
+            if (has_neg and resolved_cmap == _DEFAULT_CMAP_DIVERGING)
+            else None
+        )
         scatter = ax.scatter(
             x=plot_df["logFC"],
             y=plot_df[residual_col],
@@ -2006,9 +2014,7 @@ def enrich_dotplot(
                         plot_df = cand.head(top_n).copy()
             else:
                 # list/tuple of explicit terms (guard single string against char iteration)
-                show_terms_list = (
-                    [show_terms] if isinstance(show_terms, str) else list(show_terms)
-                )
+                show_terms_list = [show_terms] if isinstance(show_terms, str) else list(show_terms)
                 wanted = {str(x).strip().lower() for x in show_terms_list}
 
                 def _matches(row):
@@ -2296,9 +2302,7 @@ def enrich_dotplot(
         ax.set_axisbelow(True)
 
         # Colorbar anchored bottom-right so it never collides with top-right size legend.
-        cbar = fig.colorbar(
-            scatter, ax=ax, shrink=0.32, aspect=14, pad=0.025, anchor=(0.0, 0.0)
-        )
+        cbar = fig.colorbar(scatter, ax=ax, shrink=0.32, aspect=14, pad=0.025, anchor=(0.0, 0.0))
         cbar_label = cbar_from_scale if cbar_from_scale else color_col
         cbar.set_label(cbar_label, fontsize=max(6.5, fontsize - 1), rotation=270, labelpad=12)
         _style_colorbar(cbar, labelsize=max(6.0, fontsize - 2))
@@ -2747,9 +2751,7 @@ def compare_dotplot(
         ax.set_axisbelow(True)
 
         # colorbar anchored bottom-right so it never collides with top-right size legend
-        cbar = fig.colorbar(
-            scatter, ax=ax, shrink=0.36, aspect=14, pad=0.025, anchor=(0.0, 0.0)
-        )
+        cbar = fig.colorbar(scatter, ax=ax, shrink=0.36, aspect=14, pad=0.025, anchor=(0.0, 0.0))
         cbar.set_label(cbar_label, fontsize=max(6.5, fontsize - 1), rotation=270, labelpad=12)
         _style_colorbar(cbar, labelsize=max(6.0, fontsize - 2))
 
@@ -4468,7 +4470,9 @@ def gseaplot(
         if hits:
             valid_hits = [h for h in hits if 0 <= h < n_pts]
             if valid_hits:
-                ax2.vlines(valid_hits, -0.15, 0.42, colors=INK, linewidth=0.55, alpha=0.85, zorder=2)
+                ax2.vlines(
+                    valid_hits, -0.15, 0.42, colors=INK, linewidth=0.55, alpha=0.85, zorder=2
+                )
         ax2.set_yticks([])
         ax2.set_ylabel("Hits", fontsize=8, rotation=0, ha="right", va="center")
         sns.despine(ax=ax2, top=True, right=True, left=True, bottom=True)
@@ -4478,7 +4482,9 @@ def gseaplot(
         if n_pts > 0:
             if n_pts <= 500:
                 norm_bar = _make_diverging_norm(rank_vals, vcenter=0.0)
-                bar_colors = plt.get_cmap(cmap)(norm_bar(rank_vals)) if norm_bar is not None else color
+                bar_colors = (
+                    plt.get_cmap(cmap)(norm_bar(rank_vals)) if norm_bar is not None else color
+                )
                 ax3.bar(
                     x,
                     rank_vals,
@@ -4490,11 +4496,23 @@ def gseaplot(
             else:
                 pos_mask = rank_vals >= 0
                 ax3.fill_between(
-                    x, rank_vals, 0, where=pos_mask, color="#C84C3A", alpha=0.55, linewidth=0,
+                    x,
+                    rank_vals,
+                    0,
+                    where=pos_mask,
+                    color="#C84C3A",
+                    alpha=0.55,
+                    linewidth=0,
                     **_rasterize_kwargs(),
                 )
                 ax3.fill_between(
-                    x, rank_vals, 0, where=~pos_mask, color="#3B4992", alpha=0.55, linewidth=0,
+                    x,
+                    rank_vals,
+                    0,
+                    where=~pos_mask,
+                    color="#3B4992",
+                    alpha=0.55,
+                    linewidth=0,
                     **_rasterize_kwargs(),
                 )
             # Mark zero-cross rank if metric changes sign
@@ -4507,8 +4525,26 @@ def gseaplot(
         ax3.set_xlabel("Rank in ordered dataset", fontsize=8.5)
         ax3.set_xlim(-0.5, max(n_pts - 0.5, 0.5))
 
-        ax3.text(0.02, 0.94, pheno_pos, transform=ax3.transAxes, va="top", ha="left", fontsize=7.5, color="#BB0021")
-        ax3.text(0.98, 0.06, pheno_neg, transform=ax3.transAxes, va="bottom", ha="right", fontsize=7.5, color="#3B4992")
+        ax3.text(
+            0.02,
+            0.94,
+            pheno_pos,
+            transform=ax3.transAxes,
+            va="top",
+            ha="left",
+            fontsize=7.5,
+            color="#BB0021",
+        )
+        ax3.text(
+            0.98,
+            0.06,
+            pheno_neg,
+            transform=ax3.transAxes,
+            va="bottom",
+            ha="right",
+            fontsize=7.5,
+            color="#3B4992",
+        )
 
         setup_ax(ax3, labelsize=8.5, ticksize=7.5, outward=None)
         from matplotlib.ticker import MaxNLocator
@@ -5061,16 +5097,14 @@ def volcano_plot(
             c_arr = np.asarray(color_vals_ord, dtype=float)
             has_neg = bool(np.isfinite(c_arr).any() and np.nanmin(c_arr) < 0)
             resolved_cmap = (
-                cmap
-                if (cmap != _DEFAULT_CMAP_DIVERGING or has_neg)
-                else "scat_ScienceRed"
+                cmap if (cmap != _DEFAULT_CMAP_DIVERGING or has_neg) else "scat_ScienceRed"
             )
-            norm = (
+            color_norm = (
                 _make_diverging_norm(c_arr, vcenter=0.0)
                 if (has_neg and resolved_cmap == _DEFAULT_CMAP_DIVERGING)
                 else None
             )
-            scatter = ax.scatter(c=c_arr, cmap=resolved_cmap, norm=norm, **scatter_kwargs)
+            scatter = ax.scatter(c=c_arr, cmap=resolved_cmap, norm=color_norm, **scatter_kwargs)
 
         if add_cutoff_lines:
             ax.axhline(
@@ -5149,8 +5183,14 @@ def volcano_plot(
         elif colors_for_scatter is not None:
             cat_handles = [
                 mpl.lines.Line2D(
-                    [0], [0], marker="o", linestyle="", markersize=4.5,
-                    markerfacecolor=colors_for_scatter[i], markeredgecolor="none", label=lbl,
+                    [0],
+                    [0],
+                    marker="o",
+                    linestyle="",
+                    markersize=4.5,
+                    markerfacecolor=colors_for_scatter[i],
+                    markeredgecolor="none",
+                    label=lbl,
                 )
                 for i, lbl in enumerate(("Down", "NS", "Up"))
                 if i < len(colors_for_scatter)
@@ -5390,7 +5430,9 @@ def de_summary_barplot(
                     color=down_txt_color,
                 )
                 totals = (df["up"] + df["down"]).to_numpy(dtype=float)
-                max_tot = float(np.nanmax(totals)) if totals.size and np.isfinite(totals).any() else 1.0
+                max_tot = (
+                    float(np.nanmax(totals)) if totals.size and np.isfinite(totals).any() else 1.0
+                )
                 for xi, total in zip(x, totals):
                     if not np.isfinite(total):
                         continue
@@ -5674,7 +5716,9 @@ def group_stat_plot(
             for idx in range(len(values)):
                 if idx not in valid_v_idx and values[idx].size > 0:
                     med = float(np.nanmedian(values[idx]))
-                    ax.plot([x[idx] - 0.18, x[idx] + 0.18], [med, med], color="black", lw=1.2, zorder=4)
+                    ax.plot(
+                        [x[idx] - 0.18, x[idx] + 0.18], [med, med], color="black", lw=1.2, zorder=4
+                    )
         elif kind_norm == "box":
             bp = ax.boxplot(
                 values,
@@ -5781,7 +5825,12 @@ def group_stat_plot(
             else:
                 p_adj[fin_p] = pvals_arr[fin_p]
 
-            if kind_norm == "bar" and not show_points and bar_tops is not None and np.isfinite(bar_tops).any():
+            if (
+                kind_norm == "bar"
+                and not show_points
+                and bar_tops is not None
+                and np.isfinite(bar_tops).any()
+            ):
                 data_max = float(np.nanmax(bar_tops))
                 data_min = min(0.0, float(np.nanmin(bar_tops)))
             else:
@@ -7402,8 +7451,13 @@ def gamma_shrinkage_plot(
             else:
                 fig = ax.figure
                 ax.text(
-                    0.5, 0.5, "No valid gamma_shrinkage_weight values",
-                    ha="center", va="center", transform=ax.transAxes, fontsize=8,
+                    0.5,
+                    0.5,
+                    "No valid gamma_shrinkage_weight values",
+                    ha="center",
+                    va="center",
+                    transform=ax.transAxes,
+                    fontsize=8,
                 )
                 ax.axis("off")
                 _created_empty = False
