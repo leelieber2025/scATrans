@@ -12,34 +12,35 @@ from pathlib import Path
 
 import scatrans
 import scatrans.enrich
+import scatrans.pl
 import scatrans.tl
 
 
 def test_tl_and_enrich_resolve_to_packages_not_flat_modules():
-    """Imports must bind to package __init__.py under tl/ and enrich/."""
+    """Imports must bind to package __init__.py under tl/, enrich/, and pl/."""
     assert scatrans.tl.__file__ is not None
     assert scatrans.enrich.__file__ is not None
+    assert scatrans.pl.__file__ is not None
     assert (
         scatrans.tl.__file__.endswith(f"{Path('tl') / '__init__.py'}")
         or Path(scatrans.tl.__file__).name == "__init__.py"
     )
     assert Path(scatrans.tl.__file__).parent.name == "tl"
     assert Path(scatrans.enrich.__file__).parent.name == "enrich"
+    assert Path(scatrans.pl.__file__).parent.name == "pl"
 
 
 def test_no_shadow_flat_modules_beside_packages():
-    """Source (or installed) tree must not ship scatrans/tl.py or enrich.py."""
+    """Source (or installed) tree must not ship scatrans/tl.py, enrich.py, or pl.py."""
     root = Path(scatrans.__file__).resolve().parent
     assert (root / "tl").is_dir(), f"expected package dir {root / 'tl'}"
     assert (root / "enrich").is_dir(), f"expected package dir {root / 'enrich'}"
-    assert not (root / "tl.py").exists(), (
-        f"dead shadow module {root / 'tl.py'} would be packaged but never imported "
-        f"(package {root / 'tl'} takes precedence). Delete it."
-    )
-    assert not (root / "enrich.py").exists(), (
-        f"dead shadow module {root / 'enrich.py'} would be packaged but never imported "
-        f"(package {root / 'enrich'} takes precedence). Delete it."
-    )
+    assert (root / "pl").is_dir(), f"expected package dir {root / 'pl'}"
+    for flat in ("tl.py", "enrich.py", "pl.py"):
+        assert not (root / flat).exists(), (
+            f"dead shadow module {root / flat} would be packaged but never imported "
+            f"(package takes precedence). Delete it."
+        )
 
 
 def test_no_zip_strict_keyword_in_package_source():

@@ -6,6 +6,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-07
+
+### Added
+
+- **Modular `scatrans.pl` subpackage**: split the monolithic `src/scatrans/pl.py`
+  into focused submodules (`_palettes.py`, `_style.py`, `_utils.py`,
+  `_volcano.py`, `_enrichment.py`, `_sets.py`, `_stats.py`, `_diagnostics.py`)
+  mirroring Scanpy / decoupler / OmicVerse conventions, with full backward
+  compatibility and a package-layout guard in `tests/test_package_layout.py`.
+- **Scanpy / decoupler / OmicVerse-style plotting helpers**:
+  - `scat.pl.set_figure_params(...)` and `scat.pl.reset_style()` for familiar
+    global figure configuration and clean rcParams reset.
+  - `scat.pl.check_colornorm(vmin, vmax, vcenter, values)` supporting numeric
+    bounds, Scanpy-style percentile strings (`"p2"` / `"p98"`), and
+    decoupler-style symmetric `TwoSlopeNorm` centering.
+  - High-capacity single-cell categorical palettes `scanpy_20`
+    (`vega_20_scanpy`), `scanpy_28` (`zeileis_28`), and `omicverse_28`.
+- **Plotter controls**: `vmin`/`vmax`/`vcenter` and `kw_scatter`/`kw_bar`
+  passthroughs across core continuous plotters; `max_stat`, `max_sign`, and
+  `show_counts=True` on `volcano_plot`; `strip_go_id=True` on `enrich_barplot`;
+  and `show_n=False` on `group_stat_plot`.
+
+### Changed
+
+- **Publication visual polish across `scat.pl`**:
+  - Replaced white rectangular label `bbox` cutouts on `comet_plot`,
+    `volcano_plot`, and `enrich_network_plot` with crisp white text-halo
+    `patheffects` strokes, and softened dense background clouds while keeping
+    dark highlight rings on labeled top genes.
+  - `enrich_dotplot` stacks the size legend and colorbar cleanly in a unified
+    right-hand column (decoupler / Scanpy `DotPlot` style) instead of leaving a
+    large vertical void.
+  - `enrich_barplot` aligns GO ID stripping (`strip_go_id=True`) with
+    `enrich_dotplot`, uses zero-centered diverging colormaps for signed metrics
+    such as GSEA `NES`, respects `axes.titleweight`, and adds subtle vertical
+    dotted gridlines.
+  - `gseaplot` marks the peak enrichment score rank with a vertical dashed line
+    and peak dot (`decoupler.pl.leading_edge` style).
+  - `group_stat_plot` upgrades violin interiors to mini-boxplots (whisker +
+    rounded IQR bar + white median dot), auto-orders `mechanism_class`
+    canonically, and prettifies known scATrans column labels by default.
+  - `bias_diagnostic_plot` moves trendline legends above each panel with
+    left-aligned panel titles so legends never overlap scatter points.
+- Refreshed the visualization gallery notebook
+  (`docs/tutorials/t_synthetic_visualization.ipynb`) and plotting/API docs.
+
+### Fixed
+
+- Fixed `volcano_plot` classic categorical fallback legend mapping where `NS`
+  and `Down` colors were swapped, and prevented `style="ggvolcano"`
+  `legend_position="auto"` from colliding with top labeled genes.
+
 ## [0.11.1] - 2026-12-01
 
 ### Added

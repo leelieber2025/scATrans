@@ -280,13 +280,14 @@ do not take `ax=`.
 
 | Parameter | Applies to | Notes |
 |-----------|-----------|-------|
-| `style` | `volcano_plot` | `"auto"` (default; colors by `unspliced_excess_residual` when present), `"ggvolcano"` (3-color classic), `"gradual"` (FDR gradient) |
+| `style` | `volcano_plot` | `"auto"` (default; colors by `unspliced_excess_residual` when present), `"ggvolcano"` (3-color classic, with `show_counts=True` legend counts), `"gradual"` (FDR gradient); also supports decoupler-style `max_stat` / `max_sign` |
+| `vmin` / `vmax` / `vcenter` | continuous plotters | Scanpy/decoupler-style color normalization (numeric or percentile strings like `"p2"`/`"p98"`, plus `TwoSlopeNorm` via `vcenter`); `kw_scatter` / `kw_bar` passthroughs |
 | `context` | major plotters | `"notebook"` defaults vs `"science"` (3.5×2.8 in, 8 pt, dpi=300), `"cns"` (3.5×3.0 in, dpi=300), and `"paper"` (7.2×5.4 in, dpi=300); aliases include `"aaas"` / `"print"` / `"publication"` |
-| `x` / `size_by` / `color_by` | `enrich_dotplot`, `enrich_barplot` | `x="GeneRatio"` (ORA) or `"NES"` (GSEA, auto-detected); `color_by` defaults to adjusted p-value |
+| `x` / `size_by` / `color_by` | `enrich_dotplot`, `enrich_barplot` | `x="GeneRatio"` (ORA) or `"NES"` (GSEA, auto-detected); `color_by` defaults to adjusted p-value; `enrich_barplot` supports `strip_go_id=True` and signed `NES` diverging norms |
 | `show_terms` | `enrich_dotplot`, `compare_dotplot` | `int` (top N), `"auto"` (significance + count heuristic), or an explicit term list |
 | `top_n` / `label_genes` / `label_repel` | `comet_plot`, `volcano_plot` | control auto-labeling; `label_genes=[...]` adds manual labels; `label_repel=False` skips adjustText |
 | `s` / `point_scale` / `min_size` / `max_size` | comet / volcano / volcano_3d | `s=` forces fixed point size; otherwise score-based sizing with hard bounds |
-| `use_style` / `set_style()` | all | opt-in publication style (off by default so notebooks are not surprised by global `rcParams` changes) |
+| `use_style` / `set_style()` / `set_figure_params()` | all | opt-in publication style (off by default so notebooks are not surprised by global `rcParams` changes); `reset_style()` restores Matplotlib defaults |
 | `pl.set_vector_friendly(bool)` / `pl.vector_friendly_context(bool)` | all dense-scatter plotters | rasterize dense point clouds on PDF/SVG/EPS export while axes/legends/text stay vector (default **on**, scanpy `_vector_friendly`-style); see {func}`~scatrans.pl.set_vector_friendly` |
 
 `compare_dotplot` is the clusterProfiler ``compareCluster``-style multi-group
@@ -355,7 +356,14 @@ dependency).
    pl.set_style
    pl.set_science_style
    pl.set_nature_style
+   pl.set_figure_params
+   pl.reset_style
    pl.style_context
+   pl.check_colornorm
+   pl.palette
+   pl.list_palettes
+   pl.get_cmap
+   pl.colors_from_uns
    pl.set_vector_friendly
    pl.get_vector_friendly
    pl.vector_friendly_context

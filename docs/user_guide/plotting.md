@@ -100,9 +100,11 @@ Optional floating axes remain available via `setup_ax(..., outward=4)`.
 
 ```python
 import scatrans as scat
+scat.pl.set_figure_params(dpi=150, palette_name="science")  # Scanpy/OmicVerse-style entry point
 scat.pl.set_science_style()                # Science / AAAS preset (7–8.5 pt, AAAS palette)
 scat.pl.set_nature_style()                 # Nature single-column preset (6–8 pt, NPG palette)
 scat.pl.set_style(palette_name="science")  # customizable base style
+scat.pl.reset_style()                      # restore Matplotlib default rcParams
 # or (to limit scope without mutating global rcParams):
 with scat.pl.style_context(palette_name="science", linewidth=0.6):
     scat.pl.comet_plot(...)         # inside block or pass use_style=True
@@ -114,10 +116,15 @@ scat.pl.setup_ax(ax, outward=4)     # only if you want the gap
 ```
 
 Helpers: `palette` / `list_palettes`, `get_cmap` (`scat_ScienceBlue`,
-`scat_ScienceRed`, `scat_BuRd`, `scat_YlGnBu`, `scat_YlOrRd`), `setup_ax`,
-`add_panel_label`. Qualitative sets include `science`, `nature`, `cell`,
-`okabe_ito`, `tol_bright`, `tol_muted`, and domain sets `volcano` /
-`mechanism`. Continuous defaults use `scat_ScienceBlue` / `scat_ScienceRed`
+`scat_ScienceRed`, `scat_BuRd`, `scat_YlGnBu`, `scat_YlOrRd`), `check_colornorm`
+(Scanpy/decoupler-style numeric or percentile `"p2"`/`"p98"` + `vcenter`
+normalization), `setup_ax`, `add_panel_label`. Qualitative sets include
+`science`, `nature`, `cell`, `okabe_ito`, `tol_bright`, `tol_muted`,
+high-capacity single-cell sets `scanpy_20` (`vega_20_scanpy`), `scanpy_28`
+(`zeileis_28`), and `omicverse_28`, plus domain sets `volcano` / `mechanism`.
+Major continuous plotters accept `vmin=`, `vmax=`, `vcenter=`, and
+`kw_scatter=` / `kw_bar=` passthroughs (decoupler convention). Continuous
+defaults use `scat_ScienceBlue` / `scat_ScienceRed`
 (high-contrast sequential maps for unipolar metrics such as $-\log_{10}(\mathrm{adj.}\ P)$
 and positive `active_score`) and `scat_BuRd` (diverging map centered at zero via
 `TwoSlopeNorm` for signed metrics such as `unspliced_excess_residual` and `NES`).
