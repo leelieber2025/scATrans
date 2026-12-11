@@ -747,3 +747,41 @@ def test_proportional_sectors_and_transparent_map_labels(temporal_data):
 
     with pytest.raises(ValueError, match="sector_size"):
         scat.pl.compare_enrichment_map(c, sector_size="invalid", show=False)
+
+
+@pytest.mark.plot
+def test_sankey_pathway_variable_widths():
+    df1 = pd.DataFrame(
+        {
+            "Term": ["T0", "T1"],
+            "Description": ["Strong pathway", "Mild pathway"],
+            "database": ["GO-BP", "GO-BP"],
+            "NES": [3.0, 1.2],
+            "p.adjust": [1e-4, 0.02],
+            "TermSize": [120, 30],
+        }
+    )
+    df2 = df1.copy()
+    c = scat.prepare_comparative_enrichment({"D1": df1, "W1": df2})
+
+    # Default in mode="pathway" weights by peak |NES| (3.0 + 1.2 = 4.2, not uniform 2.0)
+    fig, _, d_nes = scat.pl.enrich_sankey_plot(c, mode="pathway", show=False, return_data=True)
+    pos_node = d_nes["nodes"].query("condition == 'D1' and status == 'Positive'").iloc[0]
+    assert pos_node["ymax"] - pos_node["ymin"] == pytest.approx(4.2)
+    plt.close(fig)
+
+    # weight_by="gene_set_size" weights by TermSize (120 + 30 = 150)
+    fig, _, d_sz = scat.pl.enrich_sankey_plot(
+        c, mode="pathway", weight_by="gene_set_size", show=False, return_data=True
+    )
+    pos_node_sz = d_sz["nodes"].query("condition == 'D1' and status == 'Positive'").iloc[0]
+    assert pos_node_sz["ymax"] - pos_node_sz["ymin"] == pytest.approx(150.0)
+    plt.close(fig)
+
+    # weight_by="count" restores equal-width ribbons (1 + 1 = 2)
+    fig, _, d_cnt = scat.pl.enrich_sankey_plot(
+        c, mode="pathway", weight_by="count", show=False, return_data=True
+    )
+    pos_node_cnt = d_cnt["nodes"].query("condition == 'D1' and status == 'Positive'").iloc[0]
+    assert pos_node_cnt["ymax"] - pos_node_cnt["ymin"] == pytest.approx(2.0)
+    plt.close(fig)

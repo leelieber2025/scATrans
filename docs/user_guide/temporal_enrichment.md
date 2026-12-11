@@ -263,8 +263,12 @@ hub-only labels, stronger edge thresholds and top-k pruning.
 
 - **`mode="pathway"`**: renders each individual GO/KEGG pathway as a distinct
   white-bordered ribbon with its pathway name aligned on the left margin.
-  Combine with `direction="up"` (or `"down"` / `"changed"`) and `max_pathways`
-  to highlight concrete upregulated, downregulated, or dynamic pathways.
+  By default (`weight_by=None`), ribbon width is proportional to each pathway's
+  peak enrichment strength (`|NES|` for GSEA or $-\log_{10}(\mathrm{FDR})$ for
+  ORA); you can also pass `weight_by="gene_set_size"` (gene count) or
+  `weight_by="count"` (uniform width). Combine with `direction="up"` (or
+  `"down"` / `"changed"`) and `max_pathways` to highlight concrete upregulated,
+  downregulated, or dynamic pathways.
 - **`mode="status"`** (default): stacks complete trajectories as count-weighted
   cohorts across every timepoint, with 10 distinct colors for two-timepoint
   patterns and staggered non-overlapping ribbon count/percentage labels.

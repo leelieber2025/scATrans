@@ -790,7 +790,7 @@ def enrich_sankey_plot(
     show_database=False,
     max_label_len=42,
     fdr_cutoff=None,
-    weight_by="count",
+    weight_by=None,
     color_by="transition",
     show_counts=True,
     show_percentages=False,
@@ -861,8 +861,25 @@ def enrich_sankey_plot(
         isinstance(max_pathways, bool) or not isinstance(max_pathways, int) or max_pathways < 1
     ):
         raise ValueError("max_pathways must be a positive integer or None")
-    if weight_by != "count" or color_by != "transition":
-        raise ValueError("Use weight_by='count', color_by='transition'")
+    resolved_weight = (
+        ("score" if mode == "pathway" else "count") if weight_by is None else str(weight_by).lower()
+    )
+    weight_aliases = {
+        "count": "count",
+        "score": "score",
+        "nes": "nes",
+        "abs_nes": "nes",
+        "fdr": "fdr",
+        "neg_log10_fdr": "fdr",
+        "gene_set_size": "gene_set_size",
+        "size": "gene_set_size",
+    }
+    if resolved_weight not in weight_aliases or color_by != "transition":
+        raise ValueError(
+            "Use weight_by in {None, 'count', 'score', 'nes', 'fdr', 'gene_set_size'} "
+            "and color_by='transition'"
+        )
+    resolved_weight = weight_aliases[resolved_weight]
     if isinstance(results, EnrichmentComparison):
         if (
             include_nonsignificant is not None
@@ -926,30 +943,73 @@ def enrich_sankey_plot(
     members = defaultdict(list)
     for row in trajectories.itertuples():
         members[row.trajectory].append((row.database, row.term_id))
+    analysis_type = comp.metadata.get("analysis_type", "gsea")
+    effective_weight = (
+        ("fdr" if analysis_type == "ora" else "nes")
+        if resolved_weight == "score"
+        else resolved_weight
+    )
+    if effective_weight == "nes" and analysis_type == "ora":
+        raise ValueError(
+            "weight_by='nes' is unavailable for ORA comparisons; use 'fdr', 'gene_set_size', or 'count'"
+        )
+    term_sizes = (
+        comp.term_table.drop_duplicates(["database", "term_id"])
+        .set_index(["database", "term_id"])["gene_set_size"]
+        .to_dict()
+        if not comp.term_table.empty and "gene_set_size" in comp.term_table
+        else {}
+    )
+    pathway_weights = {}
+    for row in trajectories.itertuples():
+        key = (row.database, row.term_id)
+        if effective_weight == "count":
+            w = 1.0
+        elif effective_weight == "nes":
+            vals = comp.nes_matrix.loc[key].to_numpy(dtype=float)
+            finite = np.abs(vals[np.isfinite(vals)])
+            w = float(finite.max()) if len(finite) else 1.0
+        elif effective_weight == "fdr":
+            vals = comp.fdr_matrix.loc[key].to_numpy(dtype=float)
+            finite = vals[np.isfinite(vals)]
+            w = float((-np.log10(np.clip(finite, 1e-300, 1.0))).max()) if len(finite) else 1.0
+        else:
+            raw_sz = term_sizes.get(key, np.nan)
+            w = float(raw_sz) if pd.notna(raw_sz) and float(raw_sz) > 0 else 1.0
+        pathway_weights[key] = max(w, 0.25)
+    # Sort pathways within each trajectory by weight descending so stronger pathways sit cleanly on top.
+    if effective_weight != "count":
+        for tr in members:
+            members[tr].sort(key=lambda k: (-pathway_weights[k], k))
     state_rank = {s: i for i, s in enumerate(ALL_STATES)}
     cohorts = sorted(members, key=lambda tr: tuple(state_rank[s] for s in tr))
     n, order = len(trajectories), comp.condition_order
-    gap = max(n * 0.06, 0.6 if mode == "pathway" else 0.5)
+    total_flow = sum(pathway_weights[k] for tr in cohorts for k in members[tr])
+    gap = max(total_flow * 0.06, 0.6 if mode == "pathway" else 0.5)
     counts, origins = {}, {}
     node_rows = []
     for column, condition in enumerate(order):
         y = 0.0
         for state in ALL_STATES:
-            count = sum(len(members[tr]) for tr in cohorts if tr[column] == state)
+            state_keys = [k for tr in cohorts if tr[column] == state for k in members[tr]]
+            count = len(state_keys)
+            height = sum(pathway_weights[k] for k in state_keys)
             counts[column, state] = count
             origins[column, state] = y
             if count:
-                node_rows.append((condition, state, count, y, y + count))
-                y += count + gap
+                node_rows.append((condition, state, count, y, y + height))
+                y += height + gap
     cursor = origins.copy()
     segments, cohort_rows = [], []
-    max_y = max((row[-1] for row in node_rows), default=1)
+    max_y = max((row[-1] for row in node_rows), default=1.0)
     with _style_context_if(use_style):
         created = ax is None
         fig, ax = plt.subplots(figsize=figsize, dpi=dpi) if created else (ax.figure, ax)
         placed_ribbon_labels = defaultdict(list)
+        pathway_label_specs = []
         for number, trajectory in enumerate(cohorts):
             size = len(members[trajectory])
+            cohort_weight = sum(pathway_weights[k] for k in members[trajectory])
             pattern = trajectories.loc[
                 trajectories.trajectory.map(lambda x, tr=trajectory: x == tr), "pattern"
             ].iloc[0]
@@ -958,30 +1018,32 @@ def enrich_sankey_plot(
             for column, state in enumerate(trajectory):
                 bottom = cursor[column, state]
                 bottoms.append(bottom)
-                cursor[column, state] += size
+                cursor[column, state] += cohort_weight
             cohort_rows.append(
                 (number, trajectory, pattern, size, tuple(members[trajectory]), color)
             )
             if mode == "pathway":
-                for p_idx, (db, tid) in enumerate(members[trajectory]):
+                y_offset = 0.0
+                for db, tid in members[trajectory]:
+                    w = pathway_weights[(db, tid)]
                     raw_name = str(term_names.get((db, tid), tid))
                     if max_label_len and len(raw_name) > max_label_len:
                         raw_name = raw_name[: max_label_len - 1].rstrip() + "…"
                     p_label = f"[{db}] {raw_name}" if show_database else raw_name
                     for column in range(len(order) - 1):
                         x0, x1 = column + 0.07, column + 1 - 0.07
-                        y0 = bottoms[column] + p_idx
-                        y1 = bottoms[column + 1] + p_idx
+                        y0 = bottoms[column] + y_offset
+                        y1 = bottoms[column + 1] + y_offset
                         dx = (x1 - x0) * 0.45
                         verts = [
                             (x0, y0),
                             (x0 + dx, y0),
                             (x1 - dx, y1),
                             (x1, y1),
-                            (x1, y1 + 1.0),
-                            (x1 - dx, y1 + 1.0),
-                            (x0 + dx, y0 + 1.0),
-                            (x0, y0 + 1.0),
+                            (x1, y1 + w),
+                            (x1 - dx, y1 + w),
+                            (x0 + dx, y0 + w),
+                            (x0, y0 + w),
                             (x0, y0),
                         ]
                         codes = [
@@ -1005,16 +1067,8 @@ def enrich_sankey_plot(
                                 zorder=1,
                             )
                         )
-                    ax.text(
-                        -0.14,
-                        bottoms[0] + p_idx + 0.5,
-                        p_label,
-                        ha="right",
-                        va="center",
-                        fontsize=max(fontsize - 1.5, 7),
-                        color="#1F2328",
-                        zorder=4,
-                    )
+                    pathway_label_specs.append((bottoms[0] + y_offset + 0.5 * w, p_label))
+                    y_offset += w
                 for column in range(len(order) - 1):
                     segments.append(
                         (
@@ -1037,10 +1091,10 @@ def enrich_sankey_plot(
                         (x0 + dx, y0),
                         (x1 - dx, y1),
                         (x1, y1),
-                        (x1, y1 + size),
-                        (x1 - dx, y1 + size),
-                        (x0 + dx, y0 + size),
-                        (x0, y0 + size),
+                        (x1, y1 + cohort_weight),
+                        (x1 - dx, y1 + cohort_weight),
+                        (x0 + dx, y0 + cohort_weight),
+                        (x0, y0 + cohort_weight),
                         (x0, y0),
                     ]
                     codes = [
@@ -1067,7 +1121,7 @@ def enrich_sankey_plot(
                         ribbon_label = str(size) if show_ribbon_counts else ""
                         if show_percentages:
                             ribbon_label += (" · " if ribbon_label else "") + f"{size / n:.1%}"
-                        ym0, ym1 = y0 + size / 2.0, y1 + size / 2.0
+                        ym0, ym1 = y0 + cohort_weight / 2.0, y1 + cohort_weight / 2.0
                         # Stagger crossing ribbons along the curve and avoid prior labels.
                         if ym1 < ym0 - 1e-6:
                             candidates = (0.30, 0.24, 0.38, 0.68, 0.50)
@@ -1121,13 +1175,31 @@ def enrich_sankey_plot(
                             size / n if n else 0,
                         )
                     )
+        if pathway_label_specs:
+            # Ensure left-margin pathway labels never collide even when weights vary widely.
+            pathway_label_specs.sort(key=lambda item: item[0])
+            min_sep = max_y * 0.042 if len(pathway_label_specs) > 1 else 0.0
+            placed_y = []
+            for y_target, p_label in pathway_label_specs:
+                y_pos = y_target if not placed_y else max(y_target, placed_y[-1] + min_sep)
+                placed_y.append(y_pos)
+                ax.text(
+                    -0.14,
+                    y_pos,
+                    p_label,
+                    ha="right",
+                    va="center",
+                    fontsize=max(fontsize - 1.5, 7),
+                    color="#1F2328",
+                    zorder=4,
+                )
         for condition, state, count, low, high in node_rows:
             column = order.index(condition)
             ax.add_patch(
                 plt.Rectangle(
                     (column - 0.07, low),
                     0.14,
-                    count,
+                    high - low,
                     facecolor=STATE_COLORS[state],
                     edgecolor="#777777",
                     hatch="///" if state == "Missing" else None,
@@ -1213,9 +1285,16 @@ def enrich_sankey_plot(
                 fontsize=fontsize - 2,
                 frameon=False,
             )
+        weight_note = {
+            "nes": " · ribbon width = peak |NES|",
+            "fdr": " · ribbon width = peak -log10(FDR)",
+            "gene_set_size": " · ribbon width = gene set size",
+            "count": "",
+        }[effective_weight]
         footer = (
             (f"Showing top {n} of {n_before_cap} pathways" if truncated else f"{n} pathways")
             + (f" · direction={direction_norm}" if direction_norm != "all" else "")
+            + weight_note
             + " · descriptive enrichment states"
             + (f" · {excluded} incomplete trajectories excluded" if excluded else "")
             + (
