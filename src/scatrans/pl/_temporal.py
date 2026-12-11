@@ -21,8 +21,10 @@ from matplotlib.path import Path
 from ..enrich.temporal import (
     ALL_STATES,
     EnrichmentComparison,
+    TemporalEnrichmentResult,
     _database_family,
     _match_term_rank,
+    _normalize_p_type,
     _normalize_terms_filter,
     prepare_comparative_enrichment,
 )
@@ -104,7 +106,8 @@ def _bezier_point(x0, x1, y0, y1, t):
     return x, y
 
 
-def _comparison(results, condition_order, fdr_cutoff, prepare_kwargs):
+def _comparison(results, condition_order, fdr_cutoff, prepare_kwargs, p_type=None):
+    resolved_p_type = _normalize_p_type(p_type) if p_type is not None else None
     if isinstance(results, EnrichmentComparison):
         if prepare_kwargs:
             raise ValueError(
@@ -114,11 +117,48 @@ def _comparison(results, condition_order, fdr_cutoff, prepare_kwargs):
             raise ValueError("condition_order conflicts with the prepared comparison")
         if fdr_cutoff is not None and fdr_cutoff != results.metadata["fdr_cutoff"]:
             raise ValueError("fdr_cutoff conflicts with the prepared comparison")
+        existing_p_type = results.metadata.get("p_type", "adj")
+        if resolved_p_type is not None and resolved_p_type != existing_p_type:
+            raise ValueError("p_type conflicts with the prepared comparison")
         return results
+    if isinstance(results, TemporalEnrichmentResult):
+        base = results.comparison
+        existing_p_type = base.metadata.get("p_type", "adj")
+        needs_reprepare = (
+            bool(prepare_kwargs)
+            or (condition_order is not None and tuple(condition_order) != base.condition_order)
+            or (fdr_cutoff is not None and fdr_cutoff != base.metadata["fdr_cutoff"])
+            or (resolved_p_type is not None and resolved_p_type != existing_p_type)
+        )
+        if not needs_reprepare:
+            return base
+        selected_order = (
+            list(base.condition_order) if condition_order is None else list(condition_order)
+        )
+        missing_conds = [c for c in selected_order if c not in results.enrichment_results]
+        if missing_conds:
+            raise ValueError(f"Unknown condition(s) in condition_order: {missing_conds}")
+        subset_results = {c: results.enrichment_results[c] for c in selected_order}
+        opts = {
+            "condition_order": selected_order,
+            "fdr_cutoff": base.metadata["fdr_cutoff"] if fdr_cutoff is None else fdr_cutoff,
+            "p_type": existing_p_type if resolved_p_type is None else resolved_p_type,
+            "gene_sets": base.gene_sets or None,
+            "organism": base.metadata.get("organism") or results.metadata.get("organism"),
+            "include_nonsignificant": base.metadata.get("include_nonsignificant", False),
+            "top_n": base.metadata.get("top_n"),
+            "rank_by": base.metadata.get("rank_by", "min_fdr"),
+        }
+        opts.update(prepare_kwargs)
+        comp = prepare_comparative_enrichment(subset_results, **opts)
+        if "design" in base.metadata:
+            comp.metadata["design"] = deepcopy(base.metadata["design"])
+        return comp
     return prepare_comparative_enrichment(
         results,
         condition_order=condition_order,
         fdr_cutoff=0.05 if fdr_cutoff is None else fdr_cutoff,
+        p_type=resolved_p_type,
         **prepare_kwargs,
     )
 
@@ -135,8 +175,11 @@ def compare_enrichment_map(
     similarity=None,
     gene_set_mode=None,
     min_similarity=None,
+    outer_cutoff=None,
     top_k=None,
     cluster_method=None,
+    module_label_by=None,
+    min_cluster_size=1,
     show_modules=True,
     show_module_labels=None,
     module_names=None,
@@ -152,6 +195,7 @@ def compare_enrichment_map(
     node_scale=1.0,
     seed=None,
     fdr_cutoff=None,
+    p_type=None,
     figsize=(12, 10),
     dpi=150,
     fontsize=9,
@@ -188,19 +232,34 @@ def compare_enrichment_map(
     if node_style not in {"split", "facet"}:
         raise ValueError("node_style must be 'split' or 'facet'")
     sector_size_norm = str(sector_size).lower()
-    if sector_size_norm in {"proportional", "nes", "score", "fdr", "value"}:
+    if sector_size_norm in {"proportional", "nes", "score", "fdr", "pval", "p", "value"}:
         sector_size_norm = "proportional"
     elif sector_size_norm != "equal":
         raise ValueError("sector_size must be 'equal' or 'proportional'")
-    if color_by not in {None, "NES", "neg_log10_fdr"} or size_by != "gene_set_size":
+    if (
+        color_by not in {None, "NES", "neg_log10_fdr", "neg_log10_pval", "neg_log10_p"}
+        or size_by != "gene_set_size"
+    ):
         raise ValueError(
-            "Use color_by in {None, 'NES', 'neg_log10_fdr'} and size_by='gene_set_size'"
+            "Use color_by in {None, 'NES', 'neg_log10_fdr', 'neg_log10_pval'} and size_by='gene_set_size'"
         )
+    if color_by in {"neg_log10_pval", "neg_log10_p"}:
+        if p_type is None:
+            p_type = "nominal"
+        elif _normalize_p_type(p_type) != "nominal":
+            raise ValueError("color_by='neg_log10_pval' conflicts with p_type='adj'")
+        color_by = "neg_log10_fdr"
     term_filter = _normalize_terms_filter(terms)
     if label_mode not in {"all", "representative", "hub", "none"}:
         raise ValueError("label_mode must be all, representative, hub, or none")
     if node_scale <= 0:
         raise ValueError("node_scale must be positive")
+    if (
+        isinstance(min_cluster_size, bool)
+        or not isinstance(min_cluster_size, int)
+        or min_cluster_size < 1
+    ):
+        raise ValueError("min_cluster_size must be a positive integer")
     if label_top_n is not None and (
         isinstance(label_top_n, bool) or not isinstance(label_top_n, int) or label_top_n < 0
     ):
@@ -212,7 +271,8 @@ def compare_enrichment_map(
     )
     if not isinstance(results, EnrichmentComparison) and term_filter is not None:
         prepare_kwargs["terms"] = term_filter
-    comp = _comparison(results, condition_order, fdr_cutoff, prepare_kwargs)
+    comp = _comparison(results, condition_order, fdr_cutoff, prepare_kwargs, p_type=p_type)
+    sig_label = "P-value" if comp.metadata.get("p_type", "adj") == "nominal" else "FDR"
     analysis_type = comp.metadata.get("analysis_type", "gsea")
     resolved_color_by = (
         ("neg_log10_fdr" if analysis_type == "ora" else "NES") if color_by is None else color_by
@@ -226,8 +286,10 @@ def compare_enrichment_map(
         "similarity": similarity,
         "gene_set_mode": gene_set_mode,
         "min_similarity": min_similarity,
+        "outer_cutoff": outer_cutoff,
         "top_k": top_k,
         "cluster_method": cluster_method,
+        "module_label_by": module_label_by,
         "seed": seed,
         "module_names": module_names,
     }
@@ -266,6 +328,14 @@ def compare_enrichment_map(
     nodes = nodes.drop(columns=["module_id", "module_name"], errors="ignore").join(modules)
     connected = set(comp.edge_table.source) | set(comp.edge_table.target)
     visible = [k for k in keys if show_isolates or k in connected]
+    if (
+        min_cluster_size > 1
+        and comp.metadata.get("network", {}).get("cluster_method") not in {None, "none"}
+        and len(visible)
+    ):
+        mod_counts = nodes.loc[visible, "module_id"].value_counts()
+        keep_mods = set(mod_counts[mod_counts >= min_cluster_size].index)
+        visible = [k for k in visible if nodes.loc[k, "module_id"] in keep_mods]
     if term_filter is not None and isinstance(results, EnrichmentComparison):
         visible = [
             k
@@ -301,7 +371,9 @@ def compare_enrichment_map(
         if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
             raise ValueError("Color bounds must define a finite increasing range")
         color_bounds = (lo, hi)
-        cbar_label = r"$-\log_{10}(\mathrm{FDR})$"
+        cbar_label = (
+            r"$-\log_{10}$(P-value)" if sig_label == "P-value" else r"$-\log_{10}(\mathrm{FDR})$"
+        )
     norm, color_map = Normalize(*color_bounds), plt.get_cmap(resolved_cmap)
     pos = nodes[["x", "y"]].to_numpy(dtype=float, copy=True)
     span = max(float(np.ptp(pos, axis=0).max()), 1.0) if len(pos) else 1.0
@@ -710,13 +782,16 @@ def compare_enrichment_map(
                 ncol=min(4, max(1, len(legend))),
             )
         if node_style == "split":
-            text = "Left → right: " if len(order) == 2 else "Clockwise from top: "
-            prop_note = (
-                f" · Sector angle proportional to {'|NES|' if resolved_color_by == 'NES' else '-log10(FDR)'}"
-                if sector_size_norm == "proportional"
-                else ""
-            )
-            caption = text + " | ".join(map(str, order)) + prop_note
+            if len(order) == 1:
+                caption = f"Condition: {order[0]}"
+            else:
+                text = "Left → right: " if len(order) == 2 else "Clockwise from top: "
+                prop_note = (
+                    f" · Sector angle proportional to {'|NES|' if resolved_color_by == 'NES' else f'-log10({sig_label})'}"
+                    if sector_size_norm == "proportional"
+                    else ""
+                )
+                caption = text + " | ".join(map(str, order)) + prop_note
             if created:
                 fig.text(
                     0.06,
@@ -790,6 +865,7 @@ def enrich_sankey_plot(
     show_database=False,
     max_label_len=42,
     fdr_cutoff=None,
+    p_type=None,
     weight_by=None,
     color_by="transition",
     show_counts=True,
@@ -871,14 +947,23 @@ def enrich_sankey_plot(
         "abs_nes": "nes",
         "fdr": "fdr",
         "neg_log10_fdr": "fdr",
+        "pval": "fdr",
+        "p_val": "fdr",
+        "pvalue": "fdr",
+        "neg_log10_pval": "fdr",
         "gene_set_size": "gene_set_size",
         "size": "gene_set_size",
     }
     if resolved_weight not in weight_aliases or color_by != "transition":
         raise ValueError(
-            "Use weight_by in {None, 'count', 'score', 'nes', 'fdr', 'gene_set_size'} "
+            "Use weight_by in {None, 'count', 'score', 'nes', 'fdr', 'pval', 'gene_set_size'} "
             "and color_by='transition'"
         )
+    if resolved_weight in {"pval", "p_val", "pvalue", "neg_log10_pval"}:
+        if p_type is None:
+            p_type = "nominal"
+        elif _normalize_p_type(p_type) != "nominal":
+            raise ValueError(f"weight_by={weight_by!r} conflicts with p_type='adj'")
     resolved_weight = weight_aliases[resolved_weight]
     if isinstance(results, EnrichmentComparison):
         if (
@@ -886,12 +971,23 @@ def enrich_sankey_plot(
             and include_nonsignificant != results.metadata["include_nonsignificant"]
         ):
             raise ValueError("include_nonsignificant conflicts with prepared selection")
+    elif isinstance(results, TemporalEnrichmentResult):
+        if (
+            include_nonsignificant is not None
+            and include_nonsignificant != results.comparison.metadata["include_nonsignificant"]
+        ):
+            prepare_kwargs["include_nonsignificant"] = bool(include_nonsignificant)
+        if terms is not None:
+            prepare_kwargs["terms"] = terms
     else:
         prepare_kwargs["include_nonsignificant"] = bool(include_nonsignificant)
         if terms is not None:
             prepare_kwargs["terms"] = terms
     term_filter = _normalize_terms_filter(terms)
-    comp = _comparison(results, condition_order, fdr_cutoff, prepare_kwargs)
+    comp = _comparison(results, condition_order, fdr_cutoff, prepare_kwargs, p_type=p_type)
+    if len(comp.condition_order) < 2:
+        raise ValueError("enrich_sankey_plot requires at least two conditions")
+    sig_label = "P-value" if comp.metadata.get("p_type", "adj") == "nominal" else "FDR"
     trajectories = comp.transition_table.copy(deep=True)
     term_names = (
         comp.term_table.drop_duplicates(["database", "term_id"])
@@ -1287,7 +1383,7 @@ def enrich_sankey_plot(
             )
         weight_note = {
             "nes": " · ribbon width = peak |NES|",
-            "fdr": " · ribbon width = peak -log10(FDR)",
+            "fdr": f" · ribbon width = peak -log10({sig_label})",
             "gene_set_size": " · ribbon width = gene set size",
             "count": "",
         }[effective_weight]

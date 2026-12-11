@@ -18,7 +18,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 
 from ._palettes import BLUE, GRAY, INK, RED
-from ._sets import _GENE_ALIASES, _LOGFC_ALIASES, _PADJ_ALIASES, _match_column
+from ._sets import _GENE_ALIASES, _LOGFC_ALIASES, _PADJ_ALIASES, _PVAL_ALIASES, _match_column
 from ._style import (
     _DEFAULT_DPI,
     _DEFAULT_FONTSIZE,
@@ -33,8 +33,30 @@ from ._utils import _safe_neg_log10, _save_and_maybe_show
 from ._volcano import _volcano_add_regulate
 
 
+def _normalize_p_type(p_type):
+    """Normalize p_type to 'adj' or 'nominal' (matching tl.filter conventions)."""
+    if p_type is None:
+        return "adj"
+    key = str(p_type).lower().strip()
+    if key in {"adj", "padj", "p_adj", "fdr", "adjusted", "qval"}:
+        return "adj"
+    if key in {"nominal", "pval", "p_val", "pvalue", "raw", "unadjusted", "p"}:
+        return "nominal"
+    raise ValueError(
+        f"p_type must be 'adj' or 'nominal' (aliases: padj/p_adj/fdr, pval/p_val/raw), got {p_type!r}"
+    )
+
+
 def _prepare_grouped_de(
-    results, *, group_col=None, group_order=None, gene_col=None, logfc_col=None, padj_col=None
+    results,
+    *,
+    group_col=None,
+    group_order=None,
+    gene_col=None,
+    logfc_col=None,
+    padj_col=None,
+    pval_col=None,
+    p_type="adj",
 ):
     """Normalize DE aliases without guessing missing significance or duplicates."""
     from ..enrich.temporal import TemporalEnrichmentResult
@@ -94,15 +116,22 @@ def _prepare_grouped_de(
         lcol = logfc_col or (
             "logFC" if "logFC" in frame else _match_column(frame.columns, _LOGFC_ALIASES)
         )
-        pcol = padj_col or (
-            "p_adj" if "p_adj" in frame else _match_column(frame.columns, _PADJ_ALIASES)
-        )
+        if p_type == "nominal":
+            pcol = pval_col or (
+                "p_val" if "p_val" in frame else _match_column(frame.columns, _PVAL_ALIASES)
+            )
+            if pcol is None or pcol not in frame:
+                raise ValueError(f"No nominal p-value column for {group!r}; set pval_col.")
+        else:
+            pcol = padj_col or (
+                "p_adj" if "p_adj" in frame else _match_column(frame.columns, _PADJ_ALIASES)
+            )
+            if pcol is None or pcol not in frame:
+                raise ValueError(
+                    f"No adjusted p-value/FDR column for {group!r}; set padj_col. Raw p-values are not substituted automatically."
+                )
         if lcol is None or lcol not in frame:
             raise ValueError(f"No log2 fold-change column for {group!r}; set logfc_col")
-        if pcol is None or pcol not in frame:
-            raise ValueError(
-                f"No adjusted p-value/FDR column for {group!r}; set padj_col. Raw p-values are not substituted automatically."
-            )
         if gcol is not None and gcol not in frame:
             raise ValueError(f"gene_col={gcol!r} is absent from {group!r}")
         if gcol is None and isinstance(frame.index, pd.RangeIndex):
@@ -117,18 +146,24 @@ def _prepare_grouped_de(
             raise ValueError(
                 f"Duplicate gene IDs within comparison {group!r}; resolve duplicates explicitly"
             )
+        p_key = "p_val" if p_type == "nominal" else "p_adj"
         numeric = {}
-        for name, column in [("logFC", lcol), ("p_adj", pcol)]:
+        for name, column in [("logFC", lcol), (p_key, pcol)]:
             source = frame[column].reset_index(drop=True)
             converted = pd.to_numeric(source, errors="coerce")
             if (source.notna() & converted.isna()).any():
                 raise ValueError(f"Nonnumeric {column!r} values in {group!r}")
             numeric[name] = converted.to_numpy(dtype=float, na_value=np.nan)
-        if np.isinf(numeric["logFC"]).any() or np.isinf(numeric["p_adj"]).any():
-            raise ValueError("Infinite logFC or FDR values are invalid")
-        if ((numeric["p_adj"] < 0) | (numeric["p_adj"] > 1)).any():
-            raise ValueError("Adjusted p-values/FDR must lie in [0, 1]")
+        if np.isinf(numeric["logFC"]).any() or np.isinf(numeric[p_key]).any():
+            raise ValueError("Infinite logFC or p-value/FDR values are invalid")
+        if ((numeric[p_key] < 0) | (numeric[p_key] > 1)).any():
+            raise ValueError(
+                "Nominal p-values must lie in [0, 1]"
+                if p_type == "nominal"
+                else "Adjusted p-values/FDR must lie in [0, 1]"
+            )
         frames.append(pd.DataFrame({"group": str(group), "gene": genes, **numeric}))
+    p_key = "p_val" if p_type == "nominal" else "p_adj"
     table = (
         pd.concat(frames, ignore_index=True)
         if frames
@@ -137,7 +172,7 @@ def _prepare_grouped_de(
                 "group": pd.Series(dtype=str),
                 "gene": pd.Series(dtype=str),
                 "logFC": pd.Series(dtype=float),
-                "p_adj": pd.Series(dtype=float),
+                p_key: pd.Series(dtype=float),
             }
         )
     )
@@ -155,6 +190,8 @@ def compare_volcano_plot(
     gene_col=None,
     logfc_col=None,
     padj_col=None,
+    pval_col=None,
+    p_type=None,
     y="logFC",
     logfc_cutoff=0.5,
     pval_cutoff=0.05,
@@ -202,20 +239,28 @@ def compare_volcano_plot(
         function never runs DE, recomputes FDR, or pools genes across groups.
     group_order
         Explicit order containing every supplied comparison exactly once.
-    gene_col, logfc_col, padj_col
+    gene_col, logfc_col, padj_col, pval_col
         Optional external column names. scATrans, DESeq2, Seurat and limma/edgeR
         aliases are recognized. Gene IDs may be the index. logFC must already
         be log2-scaled. Missing statistics are excluded and returned separately;
         duplicate genes within a group and invalid probabilities raise errors.
-    y : {'logFC', 'signed_log10_padj'}
+    p_type : {'adj', 'nominal'} or None, default None
+        Which significance column to use for thresholding, ranking, and signed
+        significance display. Default ``None`` uses adjusted p-values (``'adj'``),
+        or ``'nominal'`` when ``pval_col`` or ``y='signed_log10_pval'`` is
+        explicitly provided. Aliases ``'padj'``/``'fdr'`` and
+        ``'pval'``/``'p_val'``/``'raw'`` are accepted.
+    y : {'logFC', 'signed_log10_padj', 'signed_log10_pval'}
         Default logFC matches scRNAtoolVis jjVolcano: groups on x, log2 fold
-        change on y. Alternative sign(logFC) * -log10(adjusted P) displays
-        direction and significance, not effect magnitude. Jitter is horizontal
-        only, reproducible by group/gene/seed; vertical values are not jittered.
+        change on y. Alternative ``signed_log10_padj`` / ``signed_log10_pval``
+        displays ``sign(logFC) * -log10(p)`` (direction and significance, not
+        effect magnitude). Jitter is horizontal only, reproducible by
+        group/gene/seed; vertical values are not jittered.
     logfc_cutoff, pval_cutoff
         Same strict thresholds as volcano_plot: abs(logFC) > logfc_cutoff and
-        adjusted P < pval_cutoff. Despite its legacy name, pval_cutoff applies
-        to the adjusted-p column; raw p-values are never guessed as FDR.
+        significance < pval_cutoff. By default (``p_type='adj'``), ``pval_cutoff``
+        applies to adjusted p-values; raw p-values are never guessed as FDR
+        unless ``p_type='nominal'`` (or ``pval_col``) is requested explicitly.
     show_labels : bool, default True
         Whether to draw gene labels. Set ``False`` to hide all gene labels.
     top_n : int or None, default None
@@ -252,10 +297,17 @@ def compare_volcano_plot(
     The plot compares within-group DE results; differences in significance do
     not constitute a direct between-timepoint interaction test.
     """
-    if y not in {"logFC", "signed_log10_padj"}:
-        raise ValueError("y must be 'logFC' or 'signed_log10_padj'")
-    if label_by not in {"logFC", "p_adj"}:
-        raise ValueError("label_by must be 'logFC' or 'p_adj'")
+    if y not in {"logFC", "signed_log10_padj", "signed_log10_pval"}:
+        raise ValueError("y must be 'logFC', 'signed_log10_padj', or 'signed_log10_pval'")
+    if p_type is None:
+        resolved_p_type = "nominal" if (pval_col is not None or y == "signed_log10_pval") else "adj"
+    else:
+        resolved_p_type = _normalize_p_type(p_type)
+    if p_type is not None and y == "signed_log10_pval" and resolved_p_type == "adj":
+        raise ValueError("y='signed_log10_pval' conflicts with p_type='adj'")
+    is_signed_y = y in {"signed_log10_padj", "signed_log10_pval"}
+    if label_by not in {"logFC", "p_adj", "p_val", "pval", "pvalue"}:
+        raise ValueError("label_by must be 'logFC', 'p_adj', or 'p_val'")
     if group_label_position not in {"center", "bottom"}:
         raise ValueError("group_label_position must be 'center' or 'bottom'")
     if not np.isfinite(logfc_cutoff) or logfc_cutoff < 0 or not 0 < pval_cutoff <= 1:
@@ -273,8 +325,8 @@ def compare_volcano_plot(
         if cap is not None and (not np.isfinite(cap) or cap <= 0):
             raise ValueError("Display caps must be positive finite numbers")
     if y == "logFC" and max_sign is not None:
-        raise ValueError("Use max_stat to cap logFC; max_sign is for signed_log10_padj")
-    if y == "signed_log10_padj" and max_stat is not None:
+        raise ValueError("Use max_stat to cap logFC; max_sign is for signed significance")
+    if is_signed_y and max_stat is not None:
         raise ValueError("Use max_sign to cap significance; max_stat is for logFC")
     table, order, meta = _prepare_grouped_de(
         results,
@@ -283,14 +335,19 @@ def compare_volcano_plot(
         gene_col=gene_col,
         logfc_col=logfc_col,
         padj_col=padj_col,
+        pval_col=pval_col,
+        p_type=resolved_p_type,
     )
-    table["valid"] = table[["logFC", "p_adj"]].notna().all(axis=1)
+    p_key = "p_val" if resolved_p_type == "nominal" else "p_adj"
+    neg_log_key = "neg_log10_pval" if resolved_p_type == "nominal" else "neg_log10_padj"
+    table["valid"] = table[["logFC", p_key]].notna().all(axis=1)
+    reg_input = table if p_key == "p_adj" else table.assign(p_adj=table[p_key])
     table["status"] = _volcano_add_regulate(
-        table, logfc_cutoff=logfc_cutoff, pval_cutoff=pval_cutoff
+        reg_input, logfc_cutoff=logfc_cutoff, pval_cutoff=pval_cutoff
     ).replace({"Normal": "Not significant"})
     table.loc[~table.valid, "status"] = "Missing"
-    table["neg_log10_padj"] = _safe_neg_log10(table.p_adj)
-    table["y_raw"] = table.logFC if y == "logFC" else np.sign(table.logFC) * table.neg_log10_padj
+    table[neg_log_key] = _safe_neg_log10(table[p_key])
+    table["y_raw"] = table.logFC if y == "logFC" else np.sign(table.logFC) * table[neg_log_key]
     cap = max_stat if y == "logFC" else max_sign
     table["clipped"] = table.y_raw.abs().gt(cap) if cap is not None else False
     table["y"] = table.y_raw.clip(-cap, cap) if cap is not None else table.y_raw
@@ -332,9 +389,9 @@ def compare_volcano_plot(
         ):
             subset = subset.assign(abs_logFC=subset.logFC.abs())
             columns, ascending = (
-                (["abs_logFC", "p_adj", "gene"], [False, True, True])
+                (["abs_logFC", p_key, "gene"], [False, True, True])
                 if label_by == "logFC"
-                else (["p_adj", "abs_logFC", "gene"], [True, False, True])
+                else ([p_key, "abs_logFC", "gene"], [True, False, True])
             )
             automatic.extend(
                 subset.sort_values(columns, ascending=ascending, kind="stable")
@@ -520,7 +577,11 @@ def compare_volcano_plot(
         ax.set_ylabel(
             r"$\log_2$ fold change"
             if y == "logFC"
-            else r"sign(logFC) $\times\ -\log_{10}$(adjusted P)",
+            else (
+                r"sign(logFC) $\times\ -\log_{10}$(P-value)"
+                if resolved_p_type == "nominal"
+                else r"sign(logFC) $\times\ -\log_{10}$(adjusted P)"
+            ),
             fontsize=fontsize,
         )
         ax.set_title(
@@ -573,9 +634,14 @@ def compare_volcano_plot(
     meta.update(
         group_order=tuple(order),
         y=y,
+        p_type=resolved_p_type,
         logfc_cutoff=logfc_cutoff,
         pval_cutoff=pval_cutoff,
-        threshold_rule="abs(logFC) > cutoff and adjusted P < cutoff",
+        threshold_rule=(
+            "abs(logFC) > cutoff and nominal P < cutoff"
+            if resolved_p_type == "nominal"
+            else "abs(logFC) > cutoff and adjusted P < cutoff"
+        ),
         seed=seed,
         show_labels=show_labels,
         top_n=resolved_top_n,

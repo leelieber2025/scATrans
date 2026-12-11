@@ -141,8 +141,10 @@ class EnrichmentComparison:
         similarity="jaccard",
         gene_set_mode="annotated",
         min_similarity=0.25,
+        outer_cutoff=None,
         top_k=None,
         cluster_method="louvain",
+        module_label_by="strength",
         resolution=1.0,
         seed=42,
         module_names=None,
@@ -153,6 +155,11 @@ class EnrichmentComparison:
         uses the union across conditions. Louvain requires optional networkx;
         Leiden requires igraph and leidenalg. No algorithm fallback is used.
         Top-k retains an undirected edge if either endpoint selects it.
+        ``outer_cutoff`` (inspired by aPEAR) prunes inter-module edges below a
+        higher similarity threshold after clustering so modules separate cleanly.
+        ``module_label_by`` selects how each module's representative pathway is
+        chosen: ``'strength'`` (default), ``'pagerank'`` (aPEAR-style PageRank
+        centrality within each module), ``'fdr'``/``'pval'``, or ``'nes'``.
         """
         if similarity not in {"jaccard", "overlap"}:
             raise ValueError("similarity must be 'jaccard' or 'overlap'")
@@ -160,6 +167,13 @@ class EnrichmentComparison:
             raise ValueError("gene_set_mode must be 'annotated' or 'leading_edge'")
         if not 0 <= min_similarity <= 1:
             raise ValueError("min_similarity must be between 0 and 1")
+        if outer_cutoff is not None and not 0 <= outer_cutoff <= 1:
+            raise ValueError("outer_cutoff must be between 0 and 1, or None")
+        label_by_norm = str(module_label_by).lower().strip()
+        if label_by_norm in {"pval", "p_val", "pvalue"}:
+            label_by_norm = "fdr"
+        if label_by_norm not in {"strength", "pagerank", "fdr", "nes"}:
+            raise ValueError("module_label_by must be 'strength', 'pagerank', 'fdr', or 'nes'")
         if top_k is not None and (
             isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1
         ):
@@ -247,17 +261,64 @@ class EnrichmentComparison:
             {m: [i for i, x in enumerate(membership) if x == m] for m in membership}.values(),
             key=lambda members: keys[min(members)],
         )
+        # Optional aPEAR-style inter-module edge pruning for cleaner module separation.
+        if outer_cutoff is not None and cluster_method not in {None, "none"}:
+            filtered = [
+                (p, w)
+                for p, w in zip(pairs, weights)
+                if membership[p[0]] == membership[p[1]] or w >= outer_cutoff
+            ]
+            pairs = [p for p, _ in filtered]
+            weights = [w for _, w in filtered]
         strength = np.zeros(n)
         for (i, j), w in zip(pairs, weights):
             strength[i] += w
             strength[j] += w
+        pagerank = np.zeros(n)
+        if label_by_norm == "pagerank":
+            for members in groups:
+                k_m = len(members)
+                if k_m == 1:
+                    pagerank[members[0]] = 1.0
+                    continue
+                local_idx = {node: idx for idx, node in enumerate(members)}
+                adj = np.zeros((k_m, k_m), dtype=float)
+                for (i, j), w in zip(pairs, weights):
+                    if i in local_idx and j in local_idx:
+                        li, lj = local_idx[i], local_idx[j]
+                        adj[li, lj] = adj[lj, li] = w
+                row_sums = adj.sum(axis=1)
+                scores = np.full(k_m, 1.0 / k_m, dtype=float)
+                damping = 0.85
+                for _ in range(50):
+                    dangling = scores[row_sums == 0].sum()
+                    trans = np.where(
+                        row_sums > 0, scores / np.where(row_sums > 0, row_sums, 1.0), 0.0
+                    )
+                    nxt = (1.0 - damping) / k_m + damping * (adj.T @ trans + dangling / k_m)
+                    if np.abs(nxt - scores).sum() < 1e-9:
+                        scores = nxt
+                        break
+                    scores = nxt
+                for node, idx in local_idx.items():
+                    pagerank[node] = float(scores[idx])
         names = self.term_table.drop_duplicates(["database", "term_id"]).set_index(
             ["database", "term_id"]
         )
 
         def _rep_key(i):
             fdr_min = float(self.fdr_matrix.iloc[i].min())
-            return (-strength[i], fdr_min if np.isfinite(fdr_min) else np.inf, keys[i])
+            fdr_val = fdr_min if np.isfinite(fdr_min) else np.inf
+            if label_by_norm == "pagerank":
+                return (-pagerank[i], -strength[i], fdr_val, keys[i])
+            if label_by_norm == "fdr":
+                return (fdr_val, -strength[i], keys[i])
+            if label_by_norm == "nes":
+                nes_vals = self.nes_matrix.iloc[i].to_numpy(dtype=float)
+                finite_nes = np.abs(nes_vals[np.isfinite(nes_vals)])
+                nes_peak = float(finite_nes.max()) if len(finite_nes) else -np.inf
+                return (-nes_peak, fdr_val, keys[i])
+            return (-strength[i], fdr_val, keys[i])
 
         records = []
         for number, members in enumerate(groups, 1):
@@ -338,12 +399,28 @@ class EnrichmentComparison:
             "similarity": similarity,
             "gene_set_mode": gene_set_mode,
             "min_similarity": min_similarity,
+            "outer_cutoff": outer_cutoff,
             "top_k": top_k,
             "cluster_method": cluster_method,
+            "module_label_by": label_by_norm,
             "resolution": resolution,
             "seed": seed,
         }
         return out
+
+
+def _normalize_p_type(p_type):
+    """Normalize p_type to 'adj' or 'nominal' (matching tl.filter conventions)."""
+    if p_type is None:
+        return "adj"
+    key = str(p_type).lower().strip()
+    if key in {"adj", "padj", "p_adj", "fdr", "adjusted", "qval"}:
+        return "adj"
+    if key in {"nominal", "pval", "p_val", "pvalue", "raw", "unadjusted", "p"}:
+        return "nominal"
+    raise ValueError(
+        f"p_type must be 'adj' or 'nominal' (aliases: padj/p_adj/fdr, pval/p_val/raw), got {p_type!r}"
+    )
 
 
 def prepare_comparative_enrichment(
@@ -351,6 +428,8 @@ def prepare_comparative_enrichment(
     *,
     condition_order=None,
     fdr_cutoff=0.05,
+    p_type=None,
+    pval_col=None,
     gene_sets=None,
     terms=None,
     top_n=None,
@@ -370,6 +449,16 @@ def prepare_comparative_enrichment(
         ``condition -> {database: DataFrame}``. GSEA requires Term (or term_id),
         NES and p.adjust (or FDR). ORA requires Term (or term_id) and p.adjust
         (or FDR); absent records remain Missing.
+    fdr_cutoff : float, default 0.05
+        Significance threshold applied to the column selected by ``p_type``.
+    p_type : {"adj", "nominal"} or None, default None
+        Which significance column to use. Default ``None`` uses adjusted p-values /
+        FDR (``"adj"``), or ``"nominal"`` when ``pval_col`` is explicitly given.
+        Aliases ``"padj"``/``"fdr"`` and ``"pval"``/``"p_val"``/``"raw"`` are
+        accepted.
+    pval_col : str, optional
+        Explicit nominal p-value column name when ``p_type="nominal"`` (or auto-
+        enables ``p_type="nominal"`` when ``p_type`` is None).
     gene_sets : mapping, optional
         ``{database: {term_id: iterable_of_gene_ids}}``, or a mapping keyed by
         ``(database, term_id)``. Each database value may also be a bundled library
@@ -403,15 +492,27 @@ def prepare_comparative_enrichment(
     term_filter = _normalize_terms_filter(terms)
     if analysis_type not in {"auto", "gsea", "ora"}:
         raise ValueError("analysis_type must be 'auto', 'gsea', or 'ora'")
-    if not isinstance(results, Mapping) or len(results) < 2:
-        raise ValueError("results must contain at least two conditions")
+    if isinstance(results, pd.DataFrame):
+        has_db = (
+            "database" in results.columns
+            or "Database" in results.columns
+            or bool((results.attrs.get("gene_set_info") or {}).get("resolved"))
+            or bool((results.attrs.get("gene_set_info") or {}).get("requested"))
+        )
+        results = {"Enrichment": results if has_db else {"Enrichment": results}}
+    if not isinstance(results, Mapping) or len(results) < 1:
+        raise ValueError("results must contain at least one condition (or a single DataFrame)")
     order = list(results) if condition_order is None else list(condition_order)
     if len(order) != len(set(order)) or set(order) != set(results):
         raise ValueError("condition_order must contain each result condition exactly once")
     if not 0 <= fdr_cutoff <= 1:
         raise ValueError("fdr_cutoff must be between 0 and 1")
-    if rank_by != "min_fdr":
-        raise ValueError("rank_by currently supports only 'min_fdr'")
+    if p_type is None:
+        resolved_p_type = "nominal" if pval_col is not None else "adj"
+    else:
+        resolved_p_type = _normalize_p_type(p_type)
+    if rank_by not in {"min_fdr", "min_pval"}:
+        raise ValueError("rank_by currently supports only 'min_fdr' (or 'min_pval')")
     caps = top_n.values() if isinstance(top_n, Mapping) else [top_n]
     if any(
         x is not None and (isinstance(x, bool) or not isinstance(x, int) or x < 0) for x in caps
@@ -453,14 +554,40 @@ def prepare_comparative_enrichment(
                 return next((c for c in choices if c in columns), None)
 
             id_col = col(["term_id", "Term", "ID"])
-            fdr_col = col(["FDR", "p.adjust", "padj", "FDR q-val"])
-            if resolved_type == "gsea":
-                if not id_col or not fdr_col or "NES" not in frame:
-                    raise ValueError(
-                        "GSEA requires stable Term/term_id, NES and FDR/p.adjust columns"
+            if resolved_p_type == "nominal":
+                if pval_col is not None:
+                    fdr_col = pval_col if pval_col in frame.columns else None
+                else:
+                    fdr_col = col(
+                        [
+                            "pvalue",
+                            "P-value",
+                            "NOM p-val",
+                            "p_val",
+                            "pval",
+                            "P.Value",
+                            "p_value",
+                            "p",
+                        ]
                     )
-            elif not id_col or not fdr_col:
-                raise ValueError("ORA requires stable Term/term_id and FDR/p.adjust columns")
+                if resolved_type == "gsea":
+                    if not id_col or not fdr_col or "NES" not in frame:
+                        raise ValueError(
+                            "GSEA with p_type='nominal' requires stable Term/term_id, NES and a nominal p-value column (e.g. pvalue, NOM p-val, P-value)"
+                        )
+                elif not id_col or not fdr_col:
+                    raise ValueError(
+                        "ORA with p_type='nominal' requires stable Term/term_id and a nominal p-value column (e.g. pvalue, P-value)"
+                    )
+            else:
+                fdr_col = col(["FDR", "p.adjust", "padj", "FDR q-val"])
+                if resolved_type == "gsea":
+                    if not id_col or not fdr_col or "NES" not in frame:
+                        raise ValueError(
+                            "GSEA requires stable Term/term_id, NES and FDR/p.adjust columns"
+                        )
+                elif not id_col or not fdr_col:
+                    raise ValueError("ORA requires stable Term/term_id and FDR/p.adjust columns")
             db_col = col(["database", "Database"])
             fallback_db = _database(frame, explicit_db) if not db_col else None
             name_col = col(["term_name", "Description", "Term"])
@@ -641,6 +768,7 @@ def prepare_comparative_enrichment(
     metadata = {
         "analysis_type": resolved_type,
         "fdr_cutoff": fdr_cutoff,
+        "p_type": resolved_p_type,
         "terms": list(term_filter) if term_filter is not None else None,
         "top_n": deepcopy(top_n),
         "rank_by": rank_by,

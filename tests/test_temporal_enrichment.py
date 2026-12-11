@@ -785,3 +785,238 @@ def test_sankey_pathway_variable_widths():
     pos_node_cnt = d_cnt["nodes"].query("condition == 'D1' and status == 'Positive'").iloc[0]
     assert pos_node_cnt["ymax"] - pos_node_cnt["ymin"] == pytest.approx(2.0)
     plt.close(fig)
+
+
+@pytest.mark.plot
+def test_nominal_pvalue_support_map_sankey_and_temporal_result():
+    from scatrans.enrich.temporal import TemporalEnrichmentResult
+
+    df_d1 = pd.DataFrame(
+        {
+            "Term": ["T0", "T1"],
+            "Description": ["Strong pathway", "Nominal-only pathway"],
+            "database": ["GO-BP", "GO-BP"],
+            "NES": [2.2, 1.6],
+            "p.adjust": [0.005, 0.25],
+            "pvalue": [0.0005, 0.01],
+            "TermSize": [40, 30],
+            "Lead_genes": ["G1;G2;G3", "G2;G3;G4"],
+        }
+    )
+    df_w1 = pd.DataFrame(
+        {
+            "Term": ["T0", "T1"],
+            "Description": ["Strong pathway", "Nominal-only pathway"],
+            "database": ["GO-BP", "GO-BP"],
+            "NES": [2.0, -1.5],
+            "p.adjust": [0.01, 0.30],
+            "pvalue": [0.001, 0.02],
+            "TermSize": [40, 30],
+            "Lead_genes": ["G1;G2;G3", "G2;G3;G4"],
+        }
+    )
+    raw = {"D1": df_d1, "W1": df_w1}
+    genes = {"GO-BP": {"T0": ["G1", "G2", "G3"], "T1": ["G2", "G3", "G4"]}}
+
+    # Default p_type="adj" keeps only T0
+    c_adj = scat.prepare_comparative_enrichment(raw, gene_sets=genes)
+    assert c_adj.metadata["p_type"] == "adj"
+    assert list(c_adj.nes_matrix.index.get_level_values("term_id")) == ["T0"]
+
+    # p_type="nominal" keeps both T0 and T1
+    c_nom = scat.prepare_comparative_enrichment(raw, gene_sets=genes, p_type="nominal")
+    assert c_nom.metadata["p_type"] == "nominal"
+    assert set(c_nom.nes_matrix.index.get_level_values("term_id")) == {"T0", "T1"}
+
+    # Conflict check on prepared comparison
+    with pytest.raises(ValueError, match="p_type conflicts"):
+        scat.pl.compare_enrichment_map(c_adj, p_type="nominal", show=False)
+
+    # Split-node map with nominal p-value and neg_log10_pval coloring
+    fig_map, _, d_map = scat.pl.compare_enrichment_map(
+        raw,
+        gene_sets=genes,
+        color_by="neg_log10_pval",
+        cluster_method="none",
+        show=False,
+        label_repel=False,
+        return_data=True,
+    )
+    fig_map.canvas.draw()
+    assert d_map["comparison"].metadata["p_type"] == "nominal"
+    assert set(d_map["nodes"].index.get_level_values("term_id")) == {"T0", "T1"}
+    assert any("P-value" in a.get_ylabel() for a in fig_map.axes)
+    plt.close(fig_map)
+
+    # Named pathway transitions (enrich_sankey_plot mode="pathway") with nominal p-value
+    fig_sk, _, d_sk = scat.pl.enrich_sankey_plot(
+        raw,
+        mode="pathway",
+        p_type="nominal",
+        weight_by="pval",
+        show=False,
+        return_data=True,
+    )
+    fig_sk.canvas.draw()
+    assert set(d_sk["trajectories"]["term_id"]) == {"T0", "T1"}
+    assert any("P-value" in t.get_text() for t in fig_sk.texts)
+    plt.close(fig_sk)
+
+    # Passing TemporalEnrichmentResult directly with p_type="nominal" re-prepares seamlessly
+    run = TemporalEnrichmentResult(
+        de_results=None,
+        enrichment_results=raw,
+        comparison=c_adj,
+        metadata={"organism": "human"},
+    )
+    fig_run_map, _, d_run_map = scat.pl.compare_enrichment_map(
+        run,
+        p_type="nominal",
+        cluster_method="none",
+        show=False,
+        label_repel=False,
+        return_data=True,
+    )
+    assert set(d_run_map["nodes"].index.get_level_values("term_id")) == {"T0", "T1"}
+    plt.close(fig_run_map)
+
+    fig_run_sk, _, d_run_sk = scat.pl.enrich_sankey_plot(
+        run,
+        mode="pathway",
+        p_type="nominal",
+        show=False,
+        return_data=True,
+    )
+    assert set(d_run_sk["trajectories"]["term_id"]) == {"T0", "T1"}
+    plt.close(fig_run_sk)
+
+
+@pytest.mark.plot
+def test_apear_style_network_controls():
+    # Two clear modules (M_A: A1, A2, A3; M_B: B1, B2) plus a singleton S1
+    # Weak bridge between A3 and B1 (Jaccard ~ 1/9 = 0.11) pruned by outer_cutoff=0.4
+    terms = ["A1", "A2", "A3", "B1", "B2", "S1"]
+    genes = {
+        "GO-BP": {
+            "A1": ["g1", "g2", "g3", "g4", "g5"],
+            "A2": ["g1", "g2", "g3", "g4", "g6"],
+            "A3": ["g1", "g2", "g3", "g6", "g7"],
+            "B1": ["g7", "g11", "g12", "g13", "g14"],
+            "B2": ["g11", "g12", "g13", "g14", "g15"],
+            "S1": ["g90", "g91", "g92", "g93", "g94"],
+        }
+    }
+    df = pd.DataFrame(
+        {
+            "Term": terms,
+            "Description": [f"Pathway {t}" for t in terms],
+            "database": ["GO-BP"] * len(terms),
+            "NES": [2.0, 2.5, 1.8, -2.1, -1.9, 1.5],
+            "p.adjust": [0.001, 0.002, 0.01, 0.005, 0.02, 0.03],
+            "TermSize": [5] * len(terms),
+        }
+    )
+    comp = scat.prepare_comparative_enrichment({"D1": df, "W1": df.copy()}, gene_sets=genes)
+
+    # Without outer_cutoff, weak bridge (A3, B1) is kept at min_similarity=0.1
+    net_full = comp.with_network(
+        min_similarity=0.1, cluster_method="louvain", module_label_by="pagerank", seed=42
+    )
+    assert net_full.metadata["network"]["module_label_by"] == "pagerank"
+    edges_full = {frozenset((r.source[1], r.target[1])) for r in net_full.edge_table.itertuples()}
+    assert frozenset(("A3", "B1")) in edges_full
+
+    # With outer_cutoff=0.4, inter-module bridge (A3, B1) is pruned while intra-module edges stay
+    net_pruned = comp.with_network(
+        min_similarity=0.1,
+        outer_cutoff=0.4,
+        cluster_method="louvain",
+        module_label_by="pagerank",
+        seed=42,
+    )
+    edges_pruned = {
+        frozenset((r.source[1], r.target[1])) for r in net_pruned.edge_table.itertuples()
+    }
+    assert frozenset(("A3", "B1")) not in edges_pruned
+    assert frozenset(("A1", "A2")) in edges_pruned
+    assert frozenset(("B1", "B2")) in edges_pruned
+
+    # min_cluster_size=3 drops singleton S1 and 2-node module B, keeping only 3-node module A
+    fig, _, data = scat.pl.compare_enrichment_map(
+        net_pruned,
+        min_cluster_size=3,
+        show=False,
+        label_repel=False,
+        return_data=True,
+    )
+    assert set(data["sectors"]["term_id"]) == {"A1", "A2", "A3"}
+    plt.close(fig)
+
+
+@pytest.mark.plot
+def test_single_sample_enrichment_map_and_subsetting():
+    from scatrans.enrich.temporal import TemporalEnrichmentResult
+
+    df_d1 = pd.DataFrame(
+        {
+            "Term": ["T0", "T1"],
+            "Description": ["Pathway 0", "Pathway 1"],
+            "database": ["GO-BP", "GO-BP"],
+            "NES": [2.2, -1.8],
+            "p.adjust": [0.005, 0.01],
+            "TermSize": [40, 30],
+            "Lead_genes": ["G1;G2;G3", "G2;G3;G4"],
+        }
+    )
+    df_d7 = df_d1.assign(NES=[1.5, -2.1])
+    genes = {"GO-BP": {"T0": ["G1", "G2", "G3"], "T1": ["G2", "G3", "G4"]}}
+
+    # 1. Direct single DataFrame (full 360-degree circles)
+    fig1, _, d1 = scat.pl.compare_enrichment_map(
+        df_d1,
+        gene_sets=genes,
+        cluster_method="none",
+        show=False,
+        label_repel=False,
+        return_data=True,
+    )
+    fig1.canvas.draw()
+    assert len(d1["comparison"].condition_order) == 1
+    assert (d1["sectors"]["theta2"] - d1["sectors"]["theta1"] == 360.0).all()
+    plt.close(fig1)
+
+    # 2. Single-condition dict
+    fig2, _, d2 = scat.pl.compare_enrichment_map(
+        {"D1": df_d1},
+        gene_sets=genes,
+        cluster_method="none",
+        show=False,
+        label_repel=False,
+        return_data=True,
+    )
+    assert d2["comparison"].condition_order == ("D1",)
+    plt.close(fig2)
+
+    # 3. Subset a multi-timepoint TemporalEnrichmentResult to a single sample
+    c_multi = scat.prepare_comparative_enrichment({"D1": df_d1, "D7": df_d7}, gene_sets=genes)
+    run = TemporalEnrichmentResult(
+        de_results=None,
+        enrichment_results={"D1": df_d1, "D7": df_d7},
+        comparison=c_multi,
+        metadata={"organism": "human"},
+    )
+    fig3, _, d3 = scat.pl.compare_enrichment_map(
+        run,
+        condition_order=["D1"],
+        cluster_method="none",
+        show=False,
+        label_repel=False,
+        return_data=True,
+    )
+    assert d3["comparison"].condition_order == ("D1",)
+    assert (d3["sectors"]["theta2"] - d3["sectors"]["theta1"] == 360.0).all()
+    plt.close(fig3)
+
+    # 4. Sankey still requires >= 2 conditions with clear error
+    with pytest.raises(ValueError, match="at least two conditions"):
+        scat.pl.enrich_sankey_plot({"D1": df_d1}, show=False)

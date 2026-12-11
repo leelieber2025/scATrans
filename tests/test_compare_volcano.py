@@ -160,3 +160,44 @@ def test_label_modes_and_percentage_annotations(results):
     assert any(t == "Up: 20.0%" for t in txts)
     assert any(t == "Down: 20.0%" for t in txts)
     plt.close(f)
+
+
+def test_nominal_pvalue_support():
+    d = pd.DataFrame(
+        {
+            "logFC": [2.0, -2.5, 1.5, 0.2],
+            "p_adj": [0.20, 0.01, 0.15, 0.80],
+            "p_val": [0.005, 0.001, 0.02, 0.40],
+        },
+        index=["g_up_raw", "g_down_both", "g_up_raw2", "g_ns"],
+    )
+    res = {"Day 1": d, "Week 1": d.copy()}
+
+    # Default p_type="adj": only g_down_both is significant
+    f_adj, ax_adj, d_adj = plot(res, y="signed_log10_padj")
+    assert d_adj["summary"].loc["Day 1", "up"] == 0
+    assert d_adj["summary"].loc["Day 1", "down"] == 1
+    assert "adjusted P" in ax_adj.get_ylabel()
+    assert d_adj["metadata"]["p_type"] == "adj"
+    plt.close(f_adj)
+
+    # p_type="nominal": g_up_raw, g_up_raw2, g_down_both are significant
+    f_nom, ax_nom, d_nom = plot(res, p_type="nominal", y="signed_log10_pval")
+    f_nom.canvas.draw()
+    assert d_nom["summary"].loc["Day 1", "up"] == 2
+    assert d_nom["summary"].loc["Day 1", "down"] == 1
+    assert "P-value" in ax_nom.get_ylabel()
+    assert d_nom["metadata"]["p_type"] == "nominal"
+    assert "p_val" in d_nom["points"].columns
+    plt.close(f_nom)
+
+    # Explicit pval_col auto-selects nominal mode
+    d_custom = d.drop(columns=["p_adj", "p_val"]).assign(raw_p=[0.005, 0.001, 0.02, 0.40])
+    f_cus, _, d_cus = plot({"Day 1": d_custom}, pval_col="raw_p", label_by="p_val")
+    assert d_cus["summary"].loc["Day 1", "up"] == 2
+    assert d_cus["metadata"]["p_type"] == "nominal"
+    plt.close(f_cus)
+
+    # Conflict between y='signed_log10_pval' and p_type='adj' raises ValueError
+    with pytest.raises(ValueError, match="conflicts"):
+        plot(res, y="signed_log10_pval", p_type="adj")

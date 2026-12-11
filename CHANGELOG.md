@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-11
+
+### Added
+
+- Nominal P-value support (`p_type="nominal"`, matching `tl.filter` conventions)
+  across `pl.compare_volcano_plot` (with `pval_col` and `y="signed_log10_pval"`),
+  `prepare_comparative_enrichment`, `pl.compare_enrichment_map`
+  (`color_by="neg_log10_pval"`), and `pl.enrich_sankey_plot` (`weight_by="pval"`).
+  Defaults remain strict `p_type="adj"` without silent fallback; axis, colorbar,
+  and footer labels update automatically when `p_type="nominal"` is requested.
+- `pl.compare_enrichment_map` and `pl.enrich_sankey_plot` now accept
+  `TemporalEnrichmentResult` (`run`) directly and transparently re-prepare from
+  `run.enrichment_results` when `p_type`, `fdr_cutoff`, `top_n`, or `terms`
+  overrides are supplied.
+- `pl.compare_enrichment_map` and `prepare_comparative_enrichment` now support
+  both **single-sample / single-condition** inputs (a single DataFrame, a
+  1-condition dict, or `condition_order=["D1"]` subsetting a multi-timepoint
+  `TemporalEnrichmentResult`, rendered as full 360° circle nodes) and
+  **multi-sample / multi-condition** comparisons (split-sector nodes).
+- aPEAR-inspired network decluttering controls in
+  `EnrichmentComparison.with_network` and `pl.compare_enrichment_map`:
+  inter-module edge pruning (`outer_cutoff`), minimum module size filtering
+  (`min_cluster_size`), and PageRank / FDR / NES representative pathway naming
+  (`module_label_by="pagerank"|"strength"|"fdr"|"nes"`).
+- Updated `docs/tutorials/t_gse248765_temporal_comparison.ipynb` with executed
+  Section 5 demonstrating nominal P-value mode and row-index curated `terms=`
+  selection across both the split-node map and named-pathway Sankey.
+
 ## [0.11.3] - 2026-12-10
 
 ### Added
