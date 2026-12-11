@@ -28,6 +28,7 @@ from .._utils import (
     UNSPLICED_EXCESS_DELTA_COL,
     UNSPLICED_EXCESS_RESIDUAL_COL,
 )
+from ._compare_volcano import compare_volcano_plot
 from ._diagnostics import (
     active_genes_heatmap,
     bias_diagnostic_plot,
@@ -98,6 +99,7 @@ from ._style import (
     style_context,
     vector_friendly_context,
 )
+from ._temporal import compare_enrichment_map, enrich_sankey_plot
 from ._volcano import (
     _volcano_collect_labels as _volcano_collect_labels,
 )
@@ -110,7 +112,11 @@ from ._volcano import (
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
+
 __all__ = [
+    "compare_volcano_plot",
+    "compare_enrichment_map",
+    "enrich_sankey_plot",
     "set_style",
     "set_science_style",
     "set_nature_style",

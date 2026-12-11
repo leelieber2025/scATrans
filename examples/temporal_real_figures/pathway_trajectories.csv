@@ -1,0 +1,21 @@
+database,term_id,trajectory,pattern,module_id,module_name
+GO-BP,"CD4-positive, alpha-beta T cell activation (GO:0035710)","('Positive', 'Positive')",Persistent positive,M1,"CD4-positive, alpha-beta T cell differentiation (GO:0043367)"
+GO-BP,"CD4-positive, alpha-beta T cell differentiation (GO:0043367)","('Positive', 'Positive')",Persistent positive,M1,"CD4-positive, alpha-beta T cell differentiation (GO:0043367)"
+GO-BP,T cell activation involved in immune response (GO:0002286),"('Positive', 'Positive')",Persistent positive,M1,"CD4-positive, alpha-beta T cell differentiation (GO:0043367)"
+KEGG,Adipocytokine signaling pathway(mmu04920),"('Positive', 'Positive')",Persistent positive,M8,Adipocytokine signaling pathway(mmu04920)
+KEGG,Amoebiasis(mmu05146),"('Positive', 'Positive')",Persistent positive,M9,Amoebiasis(mmu05146)
+KEGG,Apoptosis(mmu04210),"('Positive', 'Positive')",Persistent positive,M10,Apoptosis(mmu04210)
+GO-BP,cellular response to epidermal growth factor stimulus (GO:0071364),"('Positive', 'Not significant')",Early positive,M3,cellular response to epidermal growth factor stimulus (GO:0071364)
+GO-BP,response to epidermal growth factor (GO:0070849),"('Positive', 'Not significant')",Early positive,M3,cellular response to epidermal growth factor stimulus (GO:0071364)
+GO-BP,response to progesterone (GO:0032570),"('Positive', 'Not significant')",Early positive,M7,response to progesterone (GO:0032570)
+GO-BP,chronic inflammatory response (GO:0002544),"('Missing', 'Positive')",Incomplete observation,M4,chronic inflammatory response (GO:0002544)
+GO-BP,cell adhesion mediated by integrin (GO:0033627),"('Not significant', 'Positive')",Late positive,M2,cell adhesion mediated by integrin (GO:0033627)
+GO-BP,immunoglobulin production (GO:0002377),"('Not significant', 'Positive')",Late positive,M5,immunoglobulin production (GO:0002377)
+GO-BP,programmed necrotic cell death (GO:0097300),"('Not significant', 'Positive')",Late positive,M6,programmed necrotic cell death (GO:0097300)
+KEGG,Colorectal cancer(mmu05210),"('Positive', 'Not significant')",Early positive,M11,Colorectal cancer(mmu05210)
+KEGG,ErbB signaling pathway(mmu04012),"('Positive', 'Not significant')",Early positive,M12,ErbB signaling pathway(mmu04012)
+KEGG,Glycolysis / Gluconeogenesis(mmu00010),"('Positive', 'Not significant')",Early positive,M13,Glycolysis / Gluconeogenesis(mmu00010)
+KEGG,Intestinal immune network for IgA production(mmu04672),"('Not significant', 'Positive')",Late positive,M15,Intestinal immune network for IgA production(mmu04672)
+KEGG,Natural killer cell mediated cytotoxicity(mmu04650),"('Not significant', 'Positive')",Late positive,M16,Natural killer cell mediated cytotoxicity(mmu04650)
+KEGG,Hypertrophic cardiomyopathy(mmu05410),"('Not significant', 'Positive')",Late positive,M14,Hypertrophic cardiomyopathy(mmu05410)
+KEGG,Ribosome biogenesis in eukaryotes(mmu03008),"('Negative', 'Not significant')",Early negative,M17,Ribosome biogenesis in eukaryotes(mmu03008)

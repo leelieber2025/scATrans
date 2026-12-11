@@ -1,7 +1,8 @@
 # Tutorials
 
 HTML on Read the Docs is pre-executed (tables and figures already there).
-Re-run locally only if you have the `.h5ad` files at the repo root.
+Most single-cell notebooks require local `.h5ad` files. The GSE248765
+three-plot tutorial downloads its public DE tables automatically.
 
 ## Pick a notebook
 
@@ -12,6 +13,7 @@ Re-run locally only if you have the `.h5ad` files at the repo root.
 | Same API with real DE hits (mouse, 3 vs 3) | {doc}`t_ga_active_transcription` |
 | Underpowered design (empty DE list on purpose) | {doc}`t_ec_active_transcription` |
 | DE + enrichment, no nascent layers | {doc}`t_gse96583_standalone_de_enrichment` |
+| Three temporal comparison plots, public downloads (bulk LPS, 3 replicates/time) | {doc}`t_gse248765_temporal_comparison` |
 | Plot gallery only | {doc}`t_synthetic_visualization` |
 | Gene overlap across DE backends | {doc}`t_ec_gene_upset` |
 
@@ -140,5 +142,6 @@ t_ga_active_transcription
 t_ec_active_transcription
 t_gse96583_standalone_de_enrichment
 t_synthetic_visualization
+t_gse248765_temporal_comparison
 t_ec_gene_upset
 ```

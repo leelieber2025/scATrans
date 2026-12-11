@@ -1,0 +1,12 @@
+database,term_id,trajectory,pattern,module_id,module_name
+GO-BP,SYN:000,"('Positive', 'Positive', 'Positive')",Persistent positive,M1,Interferon response
+GO-BP,SYN:001,"('Positive', 'Not significant', 'Positive')",Positive → Not significant → Positive,M1,Interferon response
+KEGG,SYN:002,"('Positive', 'Negative', 'Not significant')",Positive → Negative → Not significant,M1,Interferon response
+GO-BP,SYN:003,"('Not significant', 'Positive', 'Positive')",Not significant → Positive → Positive,M1,Interferon response
+GO-BP,SYN:004,"('Negative', 'Negative', 'Negative')",Persistent negative,M2,Oxidative phosphorylation
+KEGG,SYN:005,"('Negative', 'Not significant', 'Not significant')",Negative → Not significant → Not significant,M2,Oxidative phosphorylation
+GO-BP,SYN:006,"('Negative', 'Positive', 'Positive')",Negative → Positive → Positive,M2,Oxidative phosphorylation
+GO-BP,SYN:007,"('Not significant', 'Negative', 'Not significant')",Not significant → Negative → Not significant,M2,Oxidative phosphorylation
+KEGG,SYN:008,"('Positive', 'Not significant', 'Negative')",Positive → Not significant → Negative,M3,Cell cycle
+GO-BP,SYN:009,"('Negative', 'Positive', 'Positive')",Negative → Positive → Positive,M3,Cell cycle
+KEGG,SYN:011,"('Positive', 'Missing', 'Positive')",Incomplete observation,M4,Independent pathway

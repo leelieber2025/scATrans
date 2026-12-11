@@ -1,0 +1,6 @@
+cohort_id,source_condition,target_condition,source_status,target_status,count,percentage
+0,30 min,60 min,Positive,Positive,6,0.3
+1,30 min,60 min,Positive,Not significant,6,0.3
+2,30 min,60 min,Negative,Not significant,1,0.05
+3,30 min,60 min,Not significant,Positive,6,0.3
+4,30 min,60 min,Missing,Positive,1,0.05

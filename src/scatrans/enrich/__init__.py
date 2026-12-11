@@ -26,11 +26,22 @@ from .gsea import run_gsea
 from .ora import run_enrichment, run_go, run_kegg
 from .report import expand_enrichment_genes, save_enrichment_report
 from .simplify import simplify_enrichment
+from .temporal import (
+    EnrichmentComparison,
+    TemporalEnrichmentResult,
+    prepare_comparative_enrichment,
+    run_temporal_enrichment,
+)
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
+
 __all__ = [
+    "EnrichmentComparison",
+    "TemporalEnrichmentResult",
+    "run_temporal_enrichment",
+    "prepare_comparative_enrichment",
     "run_enrichment",
     "run_kegg",
     "run_go",

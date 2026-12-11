@@ -54,3 +54,12 @@ plotting
 advanced
 gene_features
 ```
+
+See {doc}`temporal_enrichment` for whole-population temporal DE/GSEA, split enrichment maps and pathway status transitions.
+
+```{toctree}
+:hidden:
+
+temporal_enrichment
+compare_volcano
+```

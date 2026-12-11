@@ -1,0 +1,10 @@
+cohort_id,source_condition,target_condition,source_status,target_status,count,percentage
+0,Day 1,Week 1,Positive,Positive,1,0.09090909090909091
+1,Day 1,Week 1,Positive,Negative,1,0.09090909090909091
+2,Day 1,Week 1,Positive,Not significant,2,0.18181818181818182
+3,Day 1,Week 1,Positive,Missing,1,0.09090909090909091
+4,Day 1,Week 1,Negative,Positive,2,0.18181818181818182
+5,Day 1,Week 1,Negative,Negative,1,0.09090909090909091
+6,Day 1,Week 1,Negative,Not significant,1,0.09090909090909091
+7,Day 1,Week 1,Not significant,Positive,1,0.09090909090909091
+8,Day 1,Week 1,Not significant,Negative,1,0.09090909090909091

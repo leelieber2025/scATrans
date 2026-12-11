@@ -1,0 +1,18 @@
+{
+  "accession": "GSE248765",
+  "sha256": {
+    "30": "a18d00cd5e590f673d2205d9ebbfed561b650724ae278180420196ee7ddfdbff",
+    "60": "b9b3337e4b073583daa0812d81697c150fa3d0ed114a3fddfc4a710e3c921b6a"
+  },
+  "libraries": {
+    "GO-BP": "Mm_GO_Biological_Process_2026",
+    "KEGG": "Mm_KEGG_2026"
+  },
+  "ranking": "DESeq2 Wald stat",
+  "nperm": 1000,
+  "seed": 42,
+  "selection": "GO<=500 then up to 3 terms per observed pattern/database, ranked by minimum FDR",
+  "fdr_cutoff": 0.05,
+  "design": "30 and 60 min LPS versus shared 0 min baseline; bulk RNA-seq",
+  "interpretation": "Illustrative stratified selection; not full-analysis pattern proportions"
+}

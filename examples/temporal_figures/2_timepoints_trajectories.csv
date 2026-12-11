@@ -1,0 +1,12 @@
+database,term_id,trajectory,pattern,module_id,module_name
+GO-BP,SYN:000,"('Positive', 'Positive')",Persistent positive,M1,Interferon response
+GO-BP,SYN:001,"('Positive', 'Not significant')",Early positive,M1,Interferon response
+KEGG,SYN:002,"('Positive', 'Negative')",Positive-to-negative reversal,M1,Interferon response
+GO-BP,SYN:003,"('Not significant', 'Positive')",Late positive,M1,Interferon response
+GO-BP,SYN:004,"('Negative', 'Negative')",Persistent negative,M2,Oxidative phosphorylation
+KEGG,SYN:005,"('Negative', 'Not significant')",Early negative,M2,Oxidative phosphorylation
+GO-BP,SYN:006,"('Negative', 'Positive')",Negative-to-positive reversal,M2,Oxidative phosphorylation
+GO-BP,SYN:007,"('Not significant', 'Negative')",Late negative,M2,Oxidative phosphorylation
+KEGG,SYN:008,"('Positive', 'Not significant')",Early positive,M3,Cell cycle
+GO-BP,SYN:009,"('Negative', 'Positive')",Negative-to-positive reversal,M3,Cell cycle
+KEGG,SYN:011,"('Positive', 'Missing')",Incomplete observation,M4,Independent pathway

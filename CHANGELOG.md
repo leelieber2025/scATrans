@@ -6,6 +6,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-10
+
+### Added
+
+- `pl.compare_volcano_plot`: jjVolcano-style multi-comparison DE with signed
+  logFC or signed significance, deterministic jitter, directional/manual/hidden
+  gene labels (`show_labels`, `top_n`, `label_genes`), up/down counts and
+  percentages (`show_counts`, `show_percentages`), missing-statistic auditing,
+  and editable vector export.
+- Executed GSE248765 public-data tutorial combining grouped DE, GO-BP/KEGG
+  split enrichment maps, and pathway status / named-pathway Sankey plots;
+  reproducible downloads and figure-generation script in
+  `examples/temporal_real_data.py`.
+- Comparative enrichment preparation (`prepare_comparative_enrichment`) with
+  stable database/term identities, explicit missing states, cross-condition
+  top-N (including GO-family caps), explicit hand-picked `terms=` selection,
+  automatic signed **GSEA** / unsigned **ORA** (`analysis_type="auto"|"gsea"|"ora"`)
+  detection, and intact pathway trajectories.
+- `pl.compare_enrichment_map`: equal-angle or proportional sectors
+  (`sector_size="equal"|"proportional"`, `NES` for GSEA, $-\log_{10}(\mathrm{FDR})$
+  for ORA, custom `cmap` supported), shared split/facet layouts, `terms=`
+  filtering, annotated-set Jaccard/overlap networks, optional Leiden/Louvain
+  modules, neutral GO/KEGG database borders, smooth circular/elliptical module
+  hulls, bottom-right sector orientation key, transparent wrapped labels and
+  editable vector export.
+- `pl.enrich_sankey_plot`: identity-preserving alluvial/Sankey plots for two or
+  more conditions (GSEA and ORA), supporting both `mode="status"`
+  (count/percentage cohorts with staggered non-overlapping ribbon labels and
+  10 distinct two-timepoint colors) and `mode="pathway"` (individual named
+  GO/KEGG pathway ribbons with `terms=`, `direction="up" | "down" | "changed" | "all"`,
+  `max_pathways`, and `show_database`).
+- `pl.savefig`: temporarily suspends text `path_effects` during PDF/SVG/EPS/PS
+  export so every gene and pathway label across all plotters stays real
+  editable TrueType / `<text>` rather than vector outlines.
+- `run_temporal_enrichment`: composition of existing whole-population
+  pseudobulk DE/GSEA, real-sample priority and explicitly exploratory
+  time-by-treatment pseudo-replicate fallback. No changes to existing DE APIs.
+- `temporal` optional dependencies, synthetic figures, single-cell workflow
+  examples, regression tests and the temporal enrichment user guide.
+
+### Fixed
+
+- `pl.velocity_phase_portraits`: legend palette now matches the scatter
+  (`nature`) palette so group colors are no longer inverted.
+- `pl.volcano_3d`: improved 3D box zoom, colorbar padding, and staggered gene
+  labels so axis labels and top genes no longer clip or collide.
+- `pl.enrich_network_plot`: span-based axis padding prevents edge nodes from
+  being clipped by axes borders.
+
 ## [0.11.2] - 2026-12-07
 
 ### Added

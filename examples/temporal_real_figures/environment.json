@@ -1,0 +1,13 @@
+{
+  "scatrans": "0.11.2",
+  "gseapy": "1.3.1",
+  "matplotlib": "3.10.8",
+  "numpy": "1.26.4",
+  "pandas": "2.3.2",
+  "igraph": "1.0.0",
+  "leidenalg": "0.11.0",
+  "annotation_sha256": {
+    "Mm_KEGG_2026.txt": "0897770cac406fad7016c35d83a31d7a1cf4d6de1a0e293d6c3006be0982946e",
+    "Mm_GO_Biological_Process_2026.txt": "07667709cd67c927bd8aa61493194df70da7883088304d82da42473373b64b43"
+  }
+}

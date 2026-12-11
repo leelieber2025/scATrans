@@ -313,9 +313,27 @@ so multipanel layouts do not clip an exterior legend.
   sans-serif fonts `Arial`/`Helvetica`, matching sans-serif `mathtext`, crisp
   black spines/ticks, editable TrueType PDF & `<text>` SVG export).
 
+- `scat.pl.compare_enrichment_map(comparison, node_style="split", terms=None, ...)` —
+  multi-condition / temporal GSEA or ORA pathway similarity network with
+  equal-angle sectors (symmetric `NES` for GSEA; sequential $-\log_{10}(\mathrm{FDR})$
+  for ORA; custom `cmap=` supported), shared-topology `node_style="facet"`,
+  neutral GO/KEGG database borders, community module hulls, and a bottom-right
+  sector key. Pass `terms=[...]` to display only hand-picked pathways.
+  See {doc}`temporal_enrichment`.
+
+- `scat.pl.enrich_sankey_plot(comparison, mode="pathway", direction="up", terms=None, ...)` —
+  identity-preserving alluvial/Sankey plot for GSEA or ORA pathway enrichment
+  trajectories across two or more timepoints. Use `mode="pathway"` with
+  `direction="up"` / `"down"` / `"changed"` or explicit `terms=[...]` to trace
+  individual named GO/KEGG pathways, or `mode="status"` for count/percentage
+  cohort summaries. See {doc}`temporal_enrichment`.
+
 - `scat.pl.savefig(fig, path)` — save a matplotlib Figure with the same
-  vector-text contract as `save_path=` (TrueType in PDF/PS; SVG as text).
-  Prefer this over `fig.savefig(...)` when assembling panels yourself.
+  vector-text contract as `save_path=` (TrueType in PDF/PS; SVG as `<text>`).
+  During PDF/SVG/EPS/PS export, any `path_effects` on text artists are
+  temporarily suspended so gene and pathway labels are never flattened into
+  uneditable glyph outlines. Prefer this over `fig.savefig(...)` when
+  assembling panels yourself.
 
 - `scat.pl.figure_export_context(directory=...)` /
   `scat.pl.save_all_figures(figures, directory=...)` — batch figure export
@@ -328,3 +346,9 @@ dependency is unavailable or labels should stay at data coordinates.
 `comet_plot(..., positive_logfc_only=True)` (default) restricts the classic
 active-driver view to upregulated genes; set `False` for the full logFC
 range.
+## Multi-comparison DE
+
+See {doc}`compare_volcano` for `pl.compare_volcano_plot`: comparisons on x,
+log₂ fold change on y, reproducible jitter, directional labels, and PDF/SVG export.
+The {doc}`../tutorials/t_gse248765_temporal_comparison` tutorial combines this
+with the split enrichment map and Sankey plot on public data.

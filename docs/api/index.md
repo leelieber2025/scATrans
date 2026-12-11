@@ -339,6 +339,7 @@ dependency).
    pl.composition_barplot
    pl.enrich_dotplot
    pl.compare_dotplot
+   pl.compare_volcano_plot
    pl.enrich_barplot
    pl.enrich_network_plot
    pl.enrich_upsetplot
@@ -371,3 +372,9 @@ dependency).
    pl.save_all_figures
    pl.savefig
 ```
+
+## Temporal comparative enrichment
+
+See {doc}`../user_guide/temporal_enrichment` for complete signatures and examples of
+`prepare_comparative_enrichment`, `EnrichmentComparison.with_network`,
+`run_temporal_enrichment`, `pl.compare_enrichment_map`, and `pl.enrich_sankey_plot`.

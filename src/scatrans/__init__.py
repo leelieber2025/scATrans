@@ -30,6 +30,12 @@ from .enrich import (
     save_enrichment_report,
     simplify_enrichment,
 )
+from .enrich.temporal import (
+    EnrichmentComparison,
+    TemporalEnrichmentResult,
+    prepare_comparative_enrichment,
+    run_temporal_enrichment,
+)
 from .pp_bias import (
     add_gene_features,
     generate_gene_features_from_gtf,
@@ -68,6 +74,10 @@ from .tl import (
 )
 
 __all__ = [
+    "EnrichmentComparison",
+    "TemporalEnrichmentResult",
+    "run_temporal_enrichment",
+    "prepare_comparative_enrichment",
     "active_score",
     "adaptive_active_score",
     "add_adaptive_score",

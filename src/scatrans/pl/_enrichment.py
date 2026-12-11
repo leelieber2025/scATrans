@@ -1869,8 +1869,8 @@ def enrich_network_plot(
     top_n
         Number of most-significant terms to include as nodes.
     similarity : {"jaccard", "overlap"}
-        Gene-set similarity metric for edges. ``"jaccard"`` = |A∩B|/|A∪B|;
-        ``"overlap"`` (overlap coefficient) = |A∩B|/min(|A|,|B|), which is
+        Gene-set similarity metric for edges. ``"jaccard"`` = ``|A∩B|/|A∪B|``;
+        ``"overlap"`` (overlap coefficient) = ``|A∩B|/min(|A|,|B|)``, which is
         more forgiving when term sizes differ a lot.
     min_similarity
         Minimum similarity to draw an edge between two terms.
@@ -2087,9 +2087,10 @@ def enrich_network_plot(
         ax.set_yticks([])
         for spine in ax.spines.values():
             spine.set_visible(False)
-        pad = 0.15
-        ax.set_xlim(pos[:, 0].min() - pad, pos[:, 0].max() + pad)
-        ax.set_ylim(pos[:, 1].min() - pad, pos[:, 1].max() + pad)
+        x_span = max(float(pos[:, 0].max() - pos[:, 0].min()), 1.0)
+        y_span = max(float(pos[:, 1].max() - pos[:, 1].min()), 1.0)
+        ax.set_xlim(pos[:, 0].min() - x_span * 0.14, pos[:, 0].max() + x_span * 0.14)
+        ax.set_ylim(pos[:, 1].min() - y_span * 0.14, pos[:, 1].max() + y_span * 0.14)
         if title:
             ax.set_title(
                 title,

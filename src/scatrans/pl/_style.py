@@ -556,6 +556,32 @@ def _vector_text_save_context():
         yield
 
 
+@contextmanager
+def _editable_vector_text_artists(fig):
+    """Temporarily strip ``path_effects`` from Text artists during vector export.
+
+    Matplotlib's ``PathEffectRenderer`` converts any text with ``path_effects``
+    (e.g. white text halos) into outlined vector paths even when
+    ``pdf.fonttype = 42`` / ``svg.fonttype = "none"``. Stripping them during
+    PDF/SVG/EPS/PS save keeps every gene and pathway label truly editable as
+    text in Illustrator / Inkscape / Affinity, then restores them afterward.
+    """
+    if not hasattr(fig, "findobj"):
+        yield
+        return
+    saved: list[tuple[Any, Any]] = []
+    for txt in fig.findobj(mpl.text.Text):
+        pe_list = txt.get_path_effects()
+        if pe_list:
+            saved.append((txt, pe_list))
+            txt.set_path_effects([])
+    try:
+        yield
+    finally:
+        for txt, pe_list in saved:
+            txt.set_path_effects(pe_list)
+
+
 def savefig(
     fig,
     path,
@@ -572,6 +598,8 @@ def savefig(
     42) so axis labels, tick labels, legends, and gene names remain real text
     in Adobe Illustrator, Inkscape, Affinity Designer, and similar editors.
     SVG keeps glyphs as ``<text>`` rather than converting them to paths.
+    Any ``path_effects`` on text artists are temporarily suspended during
+    vector export so labels are never flattened into glyph outlines.
     Raster formats (PNG, JPEG, TIFF) are unchanged — pixels cannot be edited
     as type.
 
@@ -618,6 +646,7 @@ def savefig(
         save_kw["dpi"] = dpi
     suffix = Path(str(path)).suffix.lower().lstrip(".")
     _RASTER_SUFFIXES = {"png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"}
+    _VECTOR_SUFFIXES = {"pdf", "svg", "svgz", "eps", "ps"}
     if transparent is None:
         # Raster: opaque white (transparent PNGs composite as black in many
         # viewers). Vector: transparent so the file can sit on any background.
@@ -626,8 +655,12 @@ def savefig(
     if not transparent:
         save_kw.setdefault("facecolor", "white")
         save_kw.setdefault("edgecolor", "white")
-    with _vector_text_save_context():
-        fig.savefig(path, **save_kw)
+    if suffix in _VECTOR_SUFFIXES:
+        with _vector_text_save_context(), _editable_vector_text_artists(fig):
+            fig.savefig(path, **save_kw)
+    else:
+        with _vector_text_save_context():
+            fig.savefig(path, **save_kw)
     return str(path if isinstance(path, (str, Path)) else path)
 
 

@@ -598,7 +598,7 @@ def velocity_phase_portraits(
                         groupby,
                     )
                 legend_colors = colors_from_uns(
-                    adata, groupby, categories=groups, palette_name="science"
+                    adata, groupby, categories=groups, palette_name="nature"
                 )
                 handles = [
                     Line2D(

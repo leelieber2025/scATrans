@@ -446,53 +446,74 @@ def volcano_3d(
             ):  # private API; future matplotlib may change this, ignore gracefully
                 axis._axinfo["grid"].update({"color": "#E5E5E5", "linestyle": "-"})
 
-        top_genes = plot_df.nlargest(top_n, "active_score")
-        # Use data range for offsets (robust to small/negative ranges)
+        top_genes = plot_df.nlargest(top_n, "active_score").sort_values(
+            residual_col, ascending=False
+        )
+        # Use data range for staggered offsets so clustered top genes do not overlap
         if len(plot_df) > 1:
             x_rng = plot_df["logFC"].max() - plot_df["logFC"].min()
+            y_rng = plot_df["neg_log_pval"].max() - plot_df["neg_log_pval"].min()
             z_rng = plot_df[residual_col].max() - plot_df[residual_col].min()
-            x_offset = (x_rng * 0.03) if x_rng > 0 else 0.1
-            z_offset = (z_rng * 0.03) if z_rng > 0 else 0.15
+            x_offset = (x_rng * 0.05) if x_rng > 0 else 0.15
+            y_offset = (y_rng * 0.04) if y_rng > 0 else 0.15
+            z_offset = (z_rng * 0.06) if z_rng > 0 else 0.25
         else:
-            x_offset = 0.1
-            z_offset = 0.15
+            x_offset, y_offset, z_offset = 0.15, 0.15, 0.25
 
-        for idx, row in top_genes.iterrows():
+        fan_patterns = [
+            (1.0, 0.0, 1.1),
+            (-1.4, -0.4, 0.7),
+            (1.3, 0.5, 0.2),
+            (-1.5, 0.5, -0.5),
+            (1.2, -0.6, -1.0),
+        ]
+        for rank_i, (idx, row) in enumerate(top_genes.iterrows()):
             px, py, pz = row["logFC"], row["neg_log_pval"], row[residual_col]
-            tx, ty, tz = px + x_offset, py, pz + z_offset
-            ax.plot([px, tx], [py, ty], [pz, tz], color="#888888", ls=":", lw=1.2, alpha=0.8)
+            fx, fy, fz = fan_patterns[rank_i % len(fan_patterns)]
+            tier = 1.0 + 0.35 * (rank_i // len(fan_patterns))
+            tx = px + fx * x_offset * tier
+            ty = py + fy * y_offset * tier
+            tz = pz + fz * z_offset * tier
+            ax.plot([px, tx], [py, ty], [pz, tz], color="#777777", ls=":", lw=1.0, alpha=0.8)
             ax.text(
                 tx,
                 ty,
                 tz,
                 f"{idx}",
-                fontsize=max(8, fontsize - 1),
-                fontweight="bold",
+                fontsize=max(7.5, fontsize - 1.5),
+                fontweight="medium",
                 color="#111111",
+                bbox={
+                    "facecolor": "white",
+                    "edgecolor": "none",
+                    "alpha": 0.75,
+                    "boxstyle": "round,pad=0.12",
+                },
             )
 
-        ax.set_xlabel("Log2 Fold Change", fontsize=fontsize, labelpad=8)
-        ax.set_ylabel("-Log10(adj. P-value)", fontsize=fontsize, labelpad=8)
-        ax.set_zlabel("Unspliced Residual", fontsize=fontsize, labelpad=8)
+        ax.set_xlabel(r"$\log_2$ fold change", fontsize=fontsize, labelpad=10)
+        ax.set_ylabel(r"$-\log_{10}(\mathrm{adj.\ }P)$", fontsize=fontsize, labelpad=10)
+        ax.set_zlabel("Unspliced residual", fontsize=fontsize, labelpad=10)
 
         if title:
             ax.set_title(title, fontsize=fontsize + 1, pad=10)
 
         ax.view_init(elev=20, azim=-55)
+        with suppress(Exception):
+            ax.set_box_aspect(None, zoom=0.84)
 
-        cbar = fig.colorbar(scatter, ax=ax, shrink=0.5, pad=0.1, aspect=15)
+        cbar = fig.colorbar(scatter, ax=ax, shrink=0.52, pad=0.16, aspect=16)
         _style_colorbar(cbar, labelsize=max(7, fontsize - 2))
         cbar.set_label(
-            "Active Score",
-            fontsize=max(9, fontsize - 2),
-            fontweight="bold",
+            "Active score",
+            fontsize=max(8.5, fontsize - 1),
             rotation=270,
-            labelpad=15,
+            labelpad=14,
         )
         cbar.outline.set_visible(False)
 
-        # 3D subplots have limited layout engine support; keep tight only for new fig
-        # (colorbar is on the figure).
+        if _created_fig:
+            fig.subplots_adjust(left=0.04, right=0.84, bottom=0.10, top=0.92)
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         if return_data:
