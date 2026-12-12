@@ -1,9 +1,9 @@
 {
  "package": "scatrans",
  "pypi_total": 21198,
- "conda_total": 3251,
- "total": 24449,
- "updated": "2026-12-12T18:28:14+00:00",
+ "conda_total": 3268,
+ "total": 24466,
+ "updated": "2026-12-12T22:02:56+00:00",
  "pypi_daily": {
   "2026-06-12": 247,
   "2026-06-13": 61,
