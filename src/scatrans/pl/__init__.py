@@ -100,6 +100,11 @@ from ._style import (
     vector_friendly_context,
 )
 from ._temporal import compare_enrichment_map, enrich_sankey_plot
+from ._temporal_compare import (
+    compare_enrichment_scatter,
+    compare_lollipop_plot,
+    temporal_enrichment_heatmap,
+)
 from ._volcano import (
     _volcano_collect_labels as _volcano_collect_labels,
 )
@@ -116,6 +121,9 @@ logger.addHandler(logging.NullHandler())
 __all__ = [
     "compare_volcano_plot",
     "compare_enrichment_map",
+    "compare_lollipop_plot",
+    "compare_enrichment_scatter",
+    "temporal_enrichment_heatmap",
     "enrich_sankey_plot",
     "set_style",
     "set_science_style",

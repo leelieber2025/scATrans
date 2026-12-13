@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-12-13
+
+### Added
+
+- `pl.compare_lollipop_plot`: quantitative temporal pathway comparison plot with
+  directional **dumbbell** mode (`style="dumbbell"`, default for 2 timepoints),
+  **dodged lollipop** mode (`style="dodged"`, automatic for 3+ timepoints), and
+  diverging **delta** mode (`style="delta"`). Supports `conditions=(t1, t2)` pair
+  slicing, explicit `terms=[...]` order preservation, filled vs hollow
+  significance markers, balanced `-log10(FDR)` / `gene_set_size` dot scaling,
+  right-side `Δ` annotations, and both GSEA and ORA inputs.
+- `pl.compare_enrichment_scatter`: 2D quadrant pathway scatter plot (`T1` vs `T2`)
+  with temporal-pattern / `delta` / `database` coloring, `y = x` diagonal,
+  quadrant counts, Spearman `ρ`, white-halo repelled labels, and highlighted
+  `terms=[...]`.
+- `pl.temporal_enrichment_heatmap`: pattern-, module-, or database-grouped
+  temporal enrichment matrix heatmap for 2 or 3+ timepoints with side annotation
+  strip, block dividers, significance stars (`*`/`**`/`***`), optional numeric
+  values, and explicit missing-cell (`×`) rendering.
+- Updated `docs/tutorials/t_gse248765_temporal_comparison.ipynb` (executed
+  Section 6 with embedded figures), `docs/user_guide/temporal_enrichment.md`,
+  `docs/user_guide/plotting.md`, and `docs/api/index.md`.
+
 ## [0.11.4] - 2026-12-11
 
 ### Added

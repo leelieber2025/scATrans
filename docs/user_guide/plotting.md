@@ -328,6 +328,24 @@ so multipanel layouts do not clip an exterior legend.
   individual named GO/KEGG pathways, or `mode="status"` for count/percentage
   cohort summaries. See {doc}`temporal_enrichment`.
 
+- `scat.pl.compare_lollipop_plot(comparison, style="auto", terms=None, ...)` —
+  quantitative pathway shift plot across timepoints: defaults to a directional
+  **dumbbell plot** (`style="dumbbell"`) for 2 timepoints and **dodged lollipops**
+  (`style="dodged"`) for 3+ timepoints (also supports `style="delta"` and
+  `conditions=(t1, t2)` slicing), with filled vs hollow significance markers and
+  optional right-side `Δ` annotations. See {doc}`temporal_enrichment`.
+
+- `scat.pl.compare_enrichment_scatter(comparison, conditions=None, terms=None, ...)` —
+  2D quadrant pathway comparison (`T1` vs `T2`) colored by temporal pattern,
+  `delta`, or `database`, with diagonal `y = x`, quadrant counts, Spearman
+  correlation, and highlighted `terms=[...]`. See {doc}`temporal_enrichment`.
+
+- `scat.pl.temporal_enrichment_heatmap(comparison, group_by="auto", terms=None, ...)` —
+  temporal enrichment matrix heatmap for 2 or 3+ timepoints, grouped by dynamic
+  pattern (with side color strip and dividers), module, or database, with
+  significance stars (`*`/`**`/`***`), optional cell values, and explicit
+  missing-cell (`×`) rendering. See {doc}`temporal_enrichment`.
+
 - `scat.pl.savefig(fig, path)` — save a matplotlib Figure with the same
   vector-text contract as `save_path=` (TrueType in PDF/PS; SVG as `<text>`).
   During PDF/SVG/EPS/PS export, any `path_effects` on text artists are

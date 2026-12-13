@@ -340,6 +340,47 @@ between biological pathways**. Nonsignificance is not evidence of no effect;
 significance at only one time does not establish a between-time difference.
 Treatment × Time effects require their own statistical model.
 
+## Quantitative pathway comparisons: Dumbbell/Lollipop, 2D Scatter & Pattern Heatmap
+
+To inspect exact pathway-level score changes alongside the network and Sankey views,
+three quantitative plotters accept the same `EnrichmentComparison`,
+`TemporalEnrichmentResult`, or raw `{condition: DataFrame}` mapping and support
+explicit `terms=[...]` selection:
+
+```python
+# 1. Dumbbell plot for 2 timepoints (auto-switches to dodged lollipops for 3+ timepoints)
+fig, ax, dumb_df = scat.pl.compare_lollipop_plot(
+    comparison,
+    top_n=15,
+    style="auto",           # "dumbbell" | "dodged" | "delta"
+    show_delta=True,
+    return_data=True,
+)
+
+# 2. 2D quadrant scatter across two timepoints (slice 3+ timepoints via conditions=(t1, t2))
+fig, ax, sc_df = scat.pl.compare_enrichment_scatter(
+    comparison,
+    color_by="pattern",     # "pattern" | "delta" | "database"
+    terms=["TNF-alpha Signaling", "Glycolysis"],
+    top_n_labels=8,
+    return_data=True,
+)
+
+# 3. Pattern-grouped temporal heatmap (2 or 3+ timepoints)
+fig, ax, hm_data = scat.pl.temporal_enrichment_heatmap(
+    comparison,
+    top_n=25,
+    group_by="pattern",     # "auto" | "pattern" | "module" | "database" | None
+    show_significance=True,
+    show_values=True,
+    return_data=True,
+)
+```
+
+All three functions support both GSEA (`metric="nes"` by default, or
+`"signed_neg_log10_fdr"`) and ORA (`metric="neg_log10_fdr"` by default), as well as
+`p_type="nominal"`.
+
 ## Reproducible demonstrations and API
 
 From the repository root:
@@ -368,6 +409,12 @@ actual PyDESeq2 and GSEA. All synthetic gene sets are illustrative.
 .. autofunction:: scatrans.pl.compare_enrichment_map
 
 .. autofunction:: scatrans.pl.enrich_sankey_plot
+
+.. autofunction:: scatrans.pl.compare_lollipop_plot
+
+.. autofunction:: scatrans.pl.compare_enrichment_scatter
+
+.. autofunction:: scatrans.pl.temporal_enrichment_heatmap
 ```
 
 ## Design references
