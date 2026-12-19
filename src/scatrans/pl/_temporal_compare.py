@@ -22,14 +22,23 @@ from ..enrich.temporal import (
     _normalize_terms_filter,
     _pattern,
 )
-from ._palettes import BLUE, GREEN, ORANGE, PURPLE, RED, TEAL, YELLOW
+from ._palettes import get_cmap
 from ._style import _maybe_repel_labels, _resolve_display_params, _style_context_if
 from ._temporal import PATTERN_COLORS, _comparison
 from ._utils import _save_and_maybe_show
 
-_CONDITION_PALETTE = (BLUE, RED, TEAL, ORANGE, PURPLE, GREEN, YELLOW)
-_DELTA_UP_COLOR = "#C84343"
-_DELTA_DOWN_COLOR = "#2E6DA4"
+# Nature NPG (ggsci::pal_npg) high-contrast publication palette for conditions
+_CONDITION_PALETTE = (
+    "#3C5488",  # Nature Navy
+    "#E64B35",  # Nature Vermilion
+    "#00A087",  # Nature Teal
+    "#4DBBD5",  # Nature Cyan
+    "#F39B7F",  # Nature Coral
+    "#8491B4",  # Nature Slate Blue
+    "#7E6148",  # Nature Umber
+)
+_DELTA_UP_COLOR = "#E64B35"
+_DELTA_DOWN_COLOR = "#3C5488"
 _DELTA_NEUTRAL_COLOR = "#8C929B"
 
 _PATTERN_ORDER = (
@@ -136,6 +145,7 @@ def _extract_pathway_frame(
     *,
     conditions=None,
     terms=None,
+    module=None,
     metric: str = "auto",
     include_nonsignificant: bool = False,
 ):
@@ -190,17 +200,39 @@ def _extract_pathway_frame(
     )
     meta["pattern"] = [_pattern(tuple(status_df.loc[k, conds])) for k in meta.index]
 
-    if not comp.module_table.empty and {"database", "term_id", "module"}.issubset(
-        comp.module_table.columns
-    ):
-        mod_map = comp.module_table.set_index(["database", "term_id"])
-        meta["module"] = meta.index.map(
-            lambda k: mod_map.loc[k, "module"] if k in mod_map.index else np.nan
+    if not comp.module_table.empty:
+        mod_col = (
+            "module_id"
+            if "module_id" in comp.module_table.columns
+            else ("module" if "module" in comp.module_table.columns else None)
         )
-        if "module_name" in mod_map.columns:
-            meta["module_name"] = meta.index.map(
-                lambda k: mod_map.loc[k, "module_name"] if k in mod_map.index else ""
+        if mod_col is not None and {"database", "term_id", mod_col}.issubset(
+            comp.module_table.columns
+        ):
+            mod_map = comp.module_table.set_index(["database", "term_id"])
+            meta["module"] = meta.index.map(
+                lambda k: mod_map.loc[k, mod_col] if k in mod_map.index else np.nan
             )
+            meta["module_id"] = meta["module"]
+            if "module_name" in mod_map.columns:
+                meta["module_name"] = meta.index.map(
+                    lambda k: mod_map.loc[k, "module_name"] if k in mod_map.index else ""
+                )
+
+    if module is not None:
+        if "module" not in meta.columns:
+            raise ValueError(
+                "module filtering requires a comparison with a built network "
+                "(call comp.with_network() first)"
+            )
+        mod_targets = [str(module)] if isinstance(module, str) else [str(m) for m in module]
+        mod_set = set(mod_targets)
+        mod_mask = meta["module"].astype(str).isin(mod_set)
+        if "module_name" in meta.columns:
+            mod_mask = mod_mask | meta["module_name"].astype(str).isin(mod_set)
+        meta = meta.loc[mod_mask]
+        if meta.empty:
+            raise ValueError(f"None of the requested modules {mod_targets} matched this comparison")
 
     if term_filter is not None:
         ranks = [
@@ -290,6 +322,7 @@ def compare_lollipop_plot(
     condition_order=None,
     conditions=None,
     terms=None,
+    module=None,
     top_n: int | None = 15,
     style: str = "auto",
     metric: str = "auto",
@@ -379,6 +412,7 @@ def compare_lollipop_plot(
         comp,
         conditions=conditions,
         terms=terms,
+        module=module,
         metric=metric,
     )
 
@@ -796,6 +830,7 @@ def compare_enrichment_scatter(
     condition_order=None,
     conditions=None,
     terms=None,
+    module=None,
     metric: str = "auto",
     color_by: str = "pattern",
     size_by: str | None = "fdr",
@@ -885,6 +920,7 @@ def compare_enrichment_scatter(
         comp,
         conditions=cond_pair,
         terms=None,
+        module=module,
         metric=metric,
         include_nonsignificant=include_nonsignificant,
     )
@@ -1032,7 +1068,7 @@ def compare_enrichment_scatter(
                 yv,
                 s=sizes,
                 c=df["delta"].to_numpy(),
-                cmap="RdBu_r",
+                cmap=get_cmap("scat_BuRd"),
                 norm=norm,
                 alpha=0.85,
                 edgecolor="#FFFFFF",
@@ -1178,9 +1214,6 @@ def compare_enrichment_scatter(
             to_label.update(cand)
 
         texts = []
-        import matplotlib.patheffects as pe
-
-        halo = [pe.withStroke(linewidth=2.4, foreground="#FFFFFF", alpha=0.9)]
         for k in to_label:
             row = df.loc[k]
             lbl = _format_term_label(
@@ -1197,7 +1230,13 @@ def compare_enrichment_scatter(
                 fontsize=max(fontsize - 2.0, 6.8),
                 color="#111111",
                 fontweight="bold" if row["is_highlighted"] else "normal",
-                path_effects=halo,
+                bbox={
+                    "boxstyle": "round,pad=0.16",
+                    "facecolor": "white",
+                    "edgecolor": "#D1D5DB" if row["is_highlighted"] else "none",
+                    "linewidth": 0.5,
+                    "alpha": 0.84,
+                },
                 zorder=5,
             )
             texts.append(t)
@@ -1240,6 +1279,7 @@ def temporal_enrichment_heatmap(
     condition_order=None,
     conditions=None,
     terms=None,
+    module=None,
     top_n: int | None = 30,
     metric: str = "auto",
     group_by: str | None = "auto",
@@ -1312,6 +1352,7 @@ def temporal_enrichment_heatmap(
         comp,
         conditions=conditions,
         terms=terms,
+        module=module,
         metric=metric,
     )
 
@@ -1361,12 +1402,13 @@ def temporal_enrichment_heatmap(
         )
         if "module_name" in work.columns:
             group_labels = [
-                f"M{int(m)}: {mn}" if pd.notna(m) else "Unassigned"
+                f"{m if str(m).startswith('M') else f'M{m}'}: {mn}" if pd.notna(m) else "Unassigned"
                 for m, mn in zip(work["module"], work["module_name"])
             ]
         else:
             group_labels = [
-                f"Module {int(m)}" if pd.notna(m) else "Unassigned" for m in work["module"]
+                f"{m if str(m).startswith('M') else f'Module {m}'}" if pd.notna(m) else "Unassigned"
+                for m in work["module"]
             ]
     elif resolved_group == "database":
         work["_db"] = work.index.get_level_values(0)
@@ -1418,7 +1460,7 @@ def temporal_enrichment_heatmap(
                 "scatrans_div", ["#2E6DA4", "#F7F8FA", "#C84343"]
             )
         else:
-            cmap_obj = plt.get_cmap("YlOrRd").copy()
+            cmap_obj = get_cmap("scat_YlOrRd").copy()
     else:
         cmap_obj = plt.get_cmap(cmap).copy() if isinstance(cmap, str) else cmap
     if hasattr(cmap_obj, "with_extremes"):
@@ -1607,4 +1649,1045 @@ def temporal_enrichment_heatmap(
                 "row_metadata": work.reset_index(),
             },
         )
+    return fig, ax
+
+
+def _format_module_label(
+    row: pd.Series,
+    *,
+    label_style: str = "keywords",
+    show_count: bool = True,
+    max_label_len: int | None = 44,
+) -> str:
+    mod_id = str(row["module_id"])
+    kw = str(row.get("keywords", "") or "").strip()
+    mod_name = str(row.get("module_name", "") or "").strip()
+    rep = str(row.get("representative_term", "") or "").strip()
+    if label_style == "keywords":
+        core = kw or mod_name or rep
+    elif label_style == "representative":
+        core = rep or mod_name or kw
+    elif label_style == "module_name":
+        core = mod_name or kw or rep
+    else:  # "both"
+        core = (
+            f"{kw} ({rep})" if kw and rep and kw.lower() != rep.lower() else (mod_name or rep or kw)
+        )
+    suffix = f" (n={int(row['n_terms'])})" if show_count else ""
+    prefix = f"{mod_id}: "
+    if max_label_len is not None:
+        budget = max(max_label_len - len(prefix) - len(suffix), 8)
+        core = _truncate_label(core, budget)
+    return f"{prefix}{core}{suffix}"
+
+
+def compare_module_plot(
+    results,
+    *,
+    condition_order=None,
+    conditions=None,
+    top_n: int | None = 18,
+    min_module_size: int = 2,
+    metric: str = "auto",
+    agg: str = "median",
+    style: str = "auto",
+    sort_by: str = "pattern",
+    show_iqr: bool = True,
+    show_composition: bool = True,
+    show_delta: bool = True,
+    label_style: str = "keywords",
+    max_label_len: int | None = 44,
+    sig_frac_cutoff: float = 0.25,
+    condition_colors=None,
+    cmap=None,
+    network_kwargs=None,
+    fdr_cutoff: float | None = None,
+    p_type: str | None = None,
+    figsize=None,
+    dpi: int = 150,
+    fontsize: float = 9.5,
+    title: str | None = None,
+    ax=None,
+    save_path=None,
+    show: bool = True,
+    use_style: bool = False,
+    context=None,
+    return_data: bool = False,
+    **prepare_kwargs,
+):
+    """Compare functional pathway modules across timepoints.
+
+    Summarizes hundreds or thousands of redundant GO/KEGG pathways into
+    coherent functional modules (via :meth:`EnrichmentComparison.summarize_modules`)
+    and renders a publication-ready module-level temporal comparison:
+
+    - **2 timepoints** (``style="dumbbell"``, default): paired dumbbell-bubble
+      plot showing ``T1 -> T2`` shift for each module, optional within-module
+      IQR whiskers across member terms, bubble area proportional to the fraction
+      of significant member terms, and an aligned right-hand stacked bar showing
+      each module's internal temporal pattern breakdown (Persistent / Early /
+      Late / Reversal / NS).
+    - **3+ timepoints** (``style="dotplot"``, default): Module x Timepoint
+      bubble matrix encoding module score by color and significant term fraction
+      by size, with an optional aligned term-composition sidebar.
+
+    Parameters
+    ----------
+    results : EnrichmentComparison, TemporalEnrichmentResult, or mapping
+        Prepared comparison (with or without a prebuilt network) or raw
+        enrichment mapping.
+    top_n : int or None, default 18
+        Maximum number of modules to display (ranked by size and score).
+    min_module_size : int, default 2
+        Minimum number of pathways required for a module to be displayed.
+    metric : {"auto", "nes", "neg_log10_fdr", "signed_neg_log10_fdr"}, default "auto"
+        Per-term statistic aggregated within each module.
+    agg : {"median", "mean", "max_abs"}, default "median"
+        Aggregation function across member pathways in each module.
+    style : {"auto", "dumbbell", "dotplot"}, default "auto"
+        ``"auto"`` uses ``"dumbbell"`` for 2 conditions and ``"dotplot"`` for 3+.
+    sort_by : {"pattern", "delta", "n_terms", "score"}, default "pattern"
+        Module row ordering strategy.
+    show_iqr : bool, default True
+        In dumbbell mode, overlay translucent horizontal IQR whiskers showing
+        the 25th--75th percentile spread across member terms in each module.
+    show_composition : bool, default True
+        Add an aligned right-hand stacked bar panel showing each module's
+        internal term-level temporal pattern counts (only when ``ax is None``).
+    label_style : {"keywords", "representative", "module_name", "both"}, default "keywords"
+        How module rows are labeled.
+    return_data : bool, default False
+        If True, return ``(fig, ax, details_dict)``.
+    """
+    comp = _prepare_comparison_input(
+        results,
+        condition_order=condition_order,
+        fdr_cutoff=fdr_cutoff,
+        p_type=p_type,
+        terms=None,
+        prepare_kwargs=prepare_kwargs,
+    )
+    mod_df, details = comp.summarize_modules(
+        conditions=conditions,
+        metric=metric,
+        agg=agg,
+        min_module_size=min_module_size,
+        sig_frac_cutoff=sig_frac_cutoff,
+        auto_network=True,
+        network_kwargs=network_kwargs,
+        return_details=True,
+    )
+    conds = list(details["conditions"])
+    resolved_metric = details["metric"]
+    score_mat = details["score_matrix"]
+    lo_mat = details["iqr_low_matrix"]
+    hi_mat = details["iqr_high_matrix"]
+    frac_mat = details["frac_sig_matrix"]
+    status_mat = details["status_matrix"]
+    pat_counts = details["pattern_counts"]
+
+    style_norm = str(style).lower().strip()
+    if style_norm not in {"auto", "dumbbell", "dotplot"}:
+        raise ValueError("style must be 'auto', 'dumbbell', or 'dotplot'")
+    resolved_style = (
+        ("dumbbell" if len(conds) == 2 else "dotplot") if style_norm == "auto" else style_norm
+    )
+    if resolved_style == "dumbbell" and len(conds) != 2:
+        raise ValueError(
+            f"style='dumbbell' requires exactly 2 conditions (got {len(conds)}: {conds}). "
+            "Pass conditions=(t1, t2) or use style='dotplot'."
+        )
+    sort_norm = str(sort_by).lower().strip()
+    if sort_norm not in {"pattern", "delta", "n_terms", "score"}:
+        raise ValueError("sort_by must be 'pattern', 'delta', 'n_terms', or 'score'")
+    label_norm = str(label_style).lower().strip()
+    if label_norm not in {"keywords", "representative", "module_name", "both"}:
+        raise ValueError(
+            "label_style must be 'keywords', 'representative', 'module_name', or 'both'"
+        )
+
+    work = mod_df.copy()
+    if top_n is not None:
+        if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
+            raise ValueError("top_n must be a positive integer or None")
+        work = work.iloc[:top_n].copy()
+
+    if sort_norm == "pattern":
+        order_map = {p: i for i, p in enumerate(_PATTERN_ORDER)}
+        work["_pat_ord"] = work["dominant_pattern"].map(lambda p: order_map.get(p, 99))
+        work = work.sort_values(
+            ["_pat_ord", "max_abs_score", "n_terms"],
+            ascending=[True, False, False],
+            kind="stable",
+        ).drop(columns=["_pat_ord"])
+    elif sort_norm == "delta" and "abs_delta" in work.columns:
+        work = work.sort_values(["abs_delta", "n_terms"], ascending=[False, False], kind="stable")
+    elif sort_norm == "n_terms":
+        work = work.sort_values(
+            ["n_terms", "max_abs_score"], ascending=[False, False], kind="stable"
+        )
+    else:
+        work = work.sort_values(
+            ["max_abs_score", "n_terms"], ascending=[False, False], kind="stable"
+        )
+
+    work = work.reset_index(drop=True)
+    mod_ids = list(work["module_id"])
+    n_rows = len(mod_ids)
+    labels = [
+        _format_module_label(work.iloc[i], label_style=label_norm, max_label_len=max_label_len)
+        for i in range(n_rows)
+    ]
+
+    use_comp_panel = bool(show_composition and ax is None)
+    p_type_resolved = comp.metadata.get("p_type", "adj")
+    metric_label = f"Module {agg} {_metric_axis_label(resolved_metric, p_type_resolved)}"
+    cond_cmap = _resolve_condition_colors(conds, condition_colors)
+
+    if figsize is None:
+        base_h = max(4.2, min(14.0, 0.48 * n_rows + 2.0))
+        max_lbl = max((len(s) for s in labels), default=20)
+        if resolved_style == "dumbbell":
+            base_w = min(13.5, max(8.2, 0.085 * max_lbl + (6.8 if use_comp_panel else 5.2)))
+        else:
+            base_w = min(
+                13.5,
+                max(7.5, 0.085 * max_lbl + 0.9 * len(conds) + (3.6 if use_comp_panel else 2.2)),
+            )
+        figsize = (base_w, base_h)
+
+    figsize, dpi, fontsize, _ = _resolve_display_params(
+        context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+    )
+
+    with _style_context_if(use_style):
+        created = ax is None
+        ax_comp = None
+        if created:
+            if use_comp_panel:
+                fig, (ax, ax_comp) = plt.subplots(
+                    1,
+                    2,
+                    figsize=figsize,
+                    dpi=dpi,
+                    sharey=True,
+                    gridspec_kw={"width_ratios": [3.2, 1.15], "wspace": 0.06},
+                )
+            else:
+                fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
+        else:
+            fig = ax.figure
+
+        y_pos = np.arange(n_rows, dtype=float)
+        # Subtle alternating band & pattern group separators
+        for yi in range(n_rows):
+            if yi % 2 == 1:
+                ax.axhspan(yi - 0.5, yi + 0.5, color="#F7F8FA", zorder=0, lw=0)
+                if ax_comp is not None:
+                    ax_comp.axhspan(yi - 0.5, yi + 0.5, color="#F7F8FA", zorder=0, lw=0)
+
+        if sort_norm == "pattern" and n_rows > 1:
+            pats = work["dominant_pattern"].tolist()
+            for idx in range(1, n_rows):
+                if pats[idx] != pats[idx - 1]:
+                    ax.axhline(idx - 0.5, color="#CFD4DC", linestyle="-", linewidth=0.9, zorder=1)
+                    if ax_comp is not None:
+                        ax_comp.axhline(
+                            idx - 0.5, color="#CFD4DC", linestyle="-", linewidth=0.9, zorder=1
+                        )
+
+        if resolved_style == "dumbbell":
+            c1, c2 = conds[0], conds[1]
+            x1 = score_mat.loc[mod_ids, c1].to_numpy(dtype=float)
+            x2 = score_mat.loc[mod_ids, c2].to_numpy(dtype=float)
+            fr1 = frac_mat.loc[mod_ids, c1].to_numpy(dtype=float)
+            fr2 = frac_mat.loc[mod_ids, c2].to_numpy(dtype=float)
+            st1 = status_mat.loc[mod_ids, c1].to_numpy()
+            st2 = status_mat.loc[mod_ids, c2].to_numpy()
+
+            # Compute data span for clean margins & annotations
+            all_x = [x1, x2]
+            if show_iqr:
+                lo1 = lo_mat.loc[mod_ids, c1].to_numpy(dtype=float)
+                hi1 = hi_mat.loc[mod_ids, c1].to_numpy(dtype=float)
+                lo2 = lo_mat.loc[mod_ids, c2].to_numpy(dtype=float)
+                hi2 = hi_mat.loc[mod_ids, c2].to_numpy(dtype=float)
+                all_x.extend([lo1, hi1, lo2, hi2])
+            flat_x = np.concatenate([a[np.isfinite(a)] for a in all_x if np.isfinite(a).any()])
+            xmin = float(flat_x.min()) if flat_x.size else -1.0
+            xmax = float(flat_x.max()) if flat_x.size else 1.0
+            span = max(xmax - xmin, 1e-6)
+
+            if resolved_metric in {"nes", "signed_neg_log10_fdr"}:
+                ax.axvline(0.0, color="#9AA0A6", linestyle="--", linewidth=0.9, zorder=1)
+
+            # Optional IQR whiskers (slightly offset vertically for T1 vs T2)
+            if show_iqr:
+                for i in range(n_rows):
+                    if np.isfinite(lo1[i]) and np.isfinite(hi1[i]) and hi1[i] > lo1[i]:
+                        ax.plot(
+                            [lo1[i], hi1[i]],
+                            [y_pos[i] - 0.14, y_pos[i] - 0.14],
+                            color=cond_cmap[c1],
+                            alpha=0.35,
+                            linewidth=2.2,
+                            solid_capstyle="round",
+                            zorder=2,
+                        )
+                    if np.isfinite(lo2[i]) and np.isfinite(hi2[i]) and hi2[i] > lo2[i]:
+                        ax.plot(
+                            [lo2[i], hi2[i]],
+                            [y_pos[i] + 0.14, y_pos[i] + 0.14],
+                            color=cond_cmap[c2],
+                            alpha=0.35,
+                            linewidth=2.2,
+                            solid_capstyle="round",
+                            zorder=2,
+                        )
+
+            # Directional connectors
+            for i in range(n_rows):
+                if np.isfinite(x1[i]) and np.isfinite(x2[i]):
+                    dx = x2[i] - x1[i]
+                    col = (
+                        _DELTA_UP_COLOR
+                        if dx > 1e-6
+                        else (_DELTA_DOWN_COLOR if dx < -1e-6 else _DELTA_NEUTRAL_COLOR)
+                    )
+                    if abs(dx) > 0.03 * span:
+                        ax.annotate(
+                            "",
+                            xy=(x2[i], y_pos[i]),
+                            xytext=(x1[i], y_pos[i]),
+                            arrowprops={
+                                "arrowstyle": "-|>,head_length=0.45,head_width=0.22",
+                                "color": col,
+                                "lw": 1.6,
+                                "alpha": 0.78,
+                                "shrinkA": 4,
+                                "shrinkB": 5,
+                            },
+                            zorder=3,
+                        )
+                    else:
+                        ax.plot(
+                            [x1[i], x2[i]],
+                            [y_pos[i], y_pos[i]],
+                            color=col,
+                            lw=1.6,
+                            alpha=0.75,
+                            zorder=3,
+                        )
+                    if show_delta:
+                        anchor = max(x1[i], x2[i])
+                        if show_iqr:
+                            hi_cand = [anchor]
+                            if np.isfinite(hi1[i]):
+                                hi_cand.append(hi1[i])
+                            if np.isfinite(hi2[i]):
+                                hi_cand.append(hi2[i])
+                            anchor = max(hi_cand)
+                        ax.text(
+                            anchor + 0.025 * span,
+                            y_pos[i],
+                            f"{dx:+.2f}",
+                            va="center",
+                            ha="left",
+                            fontsize=max(fontsize - 2.0, 7.0),
+                            color=col,
+                            fontweight="semibold",
+                            zorder=5,
+                        )
+
+            # Paired bubbles: area proportional to fraction of significant member terms
+            s1 = 42.0 + 165.0 * np.clip(fr1, 0.0, 1.0)
+            s2 = 42.0 + 165.0 * np.clip(fr2, 0.0, 1.0)
+            for vals, sizes, sts, col in (
+                (x1, s1, st1, cond_cmap[c1]),
+                (x2, s2, st2, cond_cmap[c2]),
+            ):
+                fin = np.isfinite(vals)
+                sig_mask = fin & np.isin(sts, SIGNIFICANT_STATES)
+                ns_mask = fin & (~sig_mask)
+                if sig_mask.any():
+                    ax.scatter(
+                        vals[sig_mask],
+                        y_pos[sig_mask],
+                        s=sizes[sig_mask],
+                        color=col,
+                        edgecolors="white",
+                        linewidths=0.9,
+                        zorder=4,
+                    )
+                if ns_mask.any():
+                    ax.scatter(
+                        vals[ns_mask],
+                        y_pos[ns_mask],
+                        s=sizes[ns_mask],
+                        facecolors="white",
+                        edgecolors=col,
+                        linewidths=1.4,
+                        zorder=4,
+                    )
+
+            right_pad = 0.16 * span if show_delta else 0.08 * span
+            ax.set_xlim(xmin - 0.08 * span, xmax + right_pad)
+            ax.set_xlabel(metric_label, fontsize=fontsize)
+            ax.grid(axis="x", linestyle=":", alpha=0.4, zorder=0)
+
+            legend_handles = [
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor=cond_cmap[c1],
+                    markersize=7.5,
+                    label=str(c1),
+                ),
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor=cond_cmap[c2],
+                    markersize=7.5,
+                    label=str(c2),
+                ),
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor="#555555",
+                    markersize=5.0,
+                    label="25% sig",
+                ),
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor="#555555",
+                    markersize=9.5,
+                    label="100% sig",
+                ),
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor="white",
+                    markeredgecolor="#555555",
+                    markeredgewidth=1.3,
+                    markersize=6.5,
+                    label="NS",
+                ),
+            ]
+            ax.legend(
+                handles=legend_handles,
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.01),
+                ncol=len(legend_handles),
+                frameon=False,
+                fontsize=max(fontsize - 1.5, 7.5),
+                handletextpad=0.35,
+                columnspacing=0.9,
+            )
+        else:
+            # 3+ timepoints (or explicit dotplot): Module x Timepoint bubble matrix
+            vals_2d = score_mat.loc[mod_ids, conds].to_numpy(dtype=float)
+            fracs_2d = frac_mat.loc[mod_ids, conds].to_numpy(dtype=float)
+            st_2d = status_mat.loc[mod_ids, conds].to_numpy()
+            fin_vals = vals_2d[np.isfinite(vals_2d)]
+            if resolved_metric in {"nes", "signed_neg_log10_fdr"}:
+                lim = max(float(np.abs(fin_vals).max()), 1e-6) if fin_vals.size else 1.0
+                norm = TwoSlopeNorm(vmin=-lim, vcenter=0.0, vmax=lim)
+                resolved_cmap = (
+                    get_cmap("scat_BuRd")
+                    if cmap is None
+                    else (get_cmap(cmap) if isinstance(cmap, str) else cmap)
+                )
+            else:
+                vmax_val = max(float(fin_vals.max()), 1.0) if fin_vals.size else 1.0
+                norm = Normalize(vmin=0.0, vmax=vmax_val)
+                resolved_cmap = (
+                    get_cmap("scat_YlOrRd")
+                    if cmap is None
+                    else (get_cmap(cmap) if isinstance(cmap, str) else cmap)
+                )
+
+            sc_mappable = None
+            for ci in range(len(conds)):
+                col_v = vals_2d[:, ci]
+                col_f = fracs_2d[:, ci]
+                col_s = st_2d[:, ci]
+                fin = np.isfinite(col_v)
+                sizes = 45.0 + 210.0 * np.clip(col_f, 0.0, 1.0)
+                edges = np.where(np.isin(col_s, SIGNIFICANT_STATES), "#1F2933", "#B0B7C3")
+                lws = np.where(np.isin(col_s, SIGNIFICANT_STATES), 1.3, 0.8)
+                sc_mappable = ax.scatter(
+                    np.full(fin.sum(), ci, dtype=float),
+                    y_pos[fin],
+                    c=col_v[fin],
+                    s=sizes[fin],
+                    cmap=resolved_cmap,
+                    norm=norm,
+                    edgecolors=edges[fin],
+                    linewidths=lws[fin],
+                    zorder=4,
+                )
+            ax.set_xticks(np.arange(len(conds)))
+            ax.set_xticklabels([str(c) for c in conds], fontsize=fontsize)
+            ax.set_xlim(-0.6, len(conds) - 0.4)
+            ax.grid(axis="x", linestyle=":", alpha=0.35, zorder=0)
+            if sc_mappable is not None:
+                cbar = fig.colorbar(
+                    sc_mappable,
+                    ax=ax,
+                    orientation="horizontal",
+                    pad=0.10,
+                    fraction=0.045,
+                    aspect=28,
+                )
+                cbar.set_label(metric_label, fontsize=max(fontsize - 1.0, 8.0))
+
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(labels, fontsize=max(fontsize - 0.5, 8.0))
+        ax.set_ylim(-0.6, n_rows - 0.4)
+        ax.invert_yaxis()
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+        # Right-hand aligned panel: per-module internal term pattern breakdown
+        if ax_comp is not None:
+            present_pats = [
+                p
+                for p in _PATTERN_ORDER
+                if p in pat_counts.columns and pat_counts.loc[mod_ids, p].sum() > 0
+            ]
+            other_pats = [
+                p
+                for p in pat_counts.columns
+                if p not in present_pats and pat_counts.loc[mod_ids, p].sum() > 0
+            ]
+            ordered_pats = present_pats + other_pats
+            lefts = np.zeros(n_rows, dtype=float)
+            for pat in ordered_pats:
+                counts = pat_counts.loc[mod_ids, pat].to_numpy(dtype=float)
+                color = PATTERN_COLORS.get(pat, "#9E9E9E")
+                ax_comp.barh(
+                    y_pos,
+                    counts,
+                    left=lefts,
+                    height=0.58,
+                    color=color,
+                    edgecolor="white",
+                    linewidth=0.5,
+                    label=pat,
+                    zorder=3,
+                )
+                lefts += counts
+            max_cnt = max(float(lefts.max()), 1.0)
+            for i in range(n_rows):
+                ax_comp.text(
+                    lefts[i] + 0.03 * max_cnt,
+                    y_pos[i],
+                    f"{int(lefts[i])}",
+                    va="center",
+                    ha="left",
+                    fontsize=max(fontsize - 1.8, 7.2),
+                    color="#374151",
+                )
+            ax_comp.set_xlim(0, max_cnt * 1.24)
+            ax_comp.set_xlabel("Terms", fontsize=max(fontsize - 0.5, 8.0))
+            ax_comp.set_title("Pattern mix", fontsize=max(fontsize - 0.5, 8.5), pad=6)
+            ax_comp.tick_params(axis="y", left=False, labelleft=False)
+            ax_comp.spines["top"].set_visible(False)
+            ax_comp.spines["right"].set_visible(False)
+            ax_comp.grid(axis="x", linestyle=":", alpha=0.35, zorder=0)
+            if ordered_pats:
+                pat_handles = [
+                    Patch(facecolor=PATTERN_COLORS.get(p, "#9E9E9E"), edgecolor="none", label=p)
+                    for p in ordered_pats[:6]
+                ]
+                ax_comp.legend(
+                    handles=pat_handles,
+                    loc="upper left",
+                    bbox_to_anchor=(1.02, 1.0),
+                    frameon=False,
+                    fontsize=max(fontsize - 2.0, 7.0),
+                    title="Term pattern",
+                    title_fontsize=max(fontsize - 1.5, 7.5),
+                    borderaxespad=0.0,
+                )
+
+        default_title = (
+            f"Functional Module Comparison ({conds[0]} vs {conds[1]})"
+            if len(conds) == 2
+            else "Temporal Functional Module Comparison"
+        )
+        if created and ax_comp is not None:
+            fig.suptitle(
+                default_title if title is None else title, fontsize=fontsize + 1.0, y=0.995
+            )
+        else:
+            ax.set_title(
+                default_title if title is None else title,
+                fontsize=fontsize + 0.8,
+                pad=24 if resolved_style == "dumbbell" else 10,
+            )
+
+        _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
+
+    if return_data:
+        details["displayed_modules"] = work
+        return fig, (ax, ax_comp) if ax_comp is not None else ax, details
+    return fig, (ax, ax_comp) if ax_comp is not None else ax
+
+
+def compare_module_scatter(
+    results,
+    *,
+    condition_order=None,
+    conditions=None,
+    top_n: int | None = 25,
+    top_n_labels: int | None = 12,
+    min_module_size: int = 2,
+    metric: str = "auto",
+    agg: str = "median",
+    color_by: str = "pattern",
+    show_iqr: bool = True,
+    show_diagonal: bool = True,
+    show_zero_lines: bool = True,
+    show_quadrant_labels: bool = True,
+    zoom_to_data: bool | str = "auto",
+    repel_labels: bool = True,
+    label_style: str = "keywords",
+    max_label_len: int | None = 30,
+    sig_frac_cutoff: float = 0.25,
+    cmap=None,
+    network_kwargs=None,
+    fdr_cutoff: float | None = None,
+    p_type: str | None = None,
+    figsize=(9.5, 6.8),
+    dpi: int = 150,
+    fontsize: float = 9.5,
+    title: str | None = None,
+    ax=None,
+    save_path=None,
+    show: bool = True,
+    use_style: bool = False,
+    context=None,
+    return_data: bool = False,
+    **prepare_kwargs,
+):
+    """Plot a 2D module-level quadrant scatter comparing two timepoints.
+
+    Places ``module_score(T1)`` on the x-axis and ``module_score(T2)`` on the
+    y-axis. Because hundreds of redundant GO terms are collapsed into ~10--25
+    functional modules, every module can be cleanly labeled with bubble size
+    encoding module term count and optional IQR crosshairs showing within-module
+    consistency.
+    """
+    comp = _prepare_comparison_input(
+        results,
+        condition_order=condition_order,
+        fdr_cutoff=fdr_cutoff,
+        p_type=p_type,
+        terms=None,
+        prepare_kwargs=prepare_kwargs,
+    )
+    if conditions is None:
+        if len(comp.condition_order) != 2:
+            raise ValueError(
+                f"compare_module_scatter requires 2 conditions (got {len(comp.condition_order)}: "
+                f"{list(comp.condition_order)}). Pass conditions=(t1, t2)."
+            )
+        cond_pair = list(comp.condition_order)
+    else:
+        cond_pair = list(conditions)
+        if len(cond_pair) != 2:
+            raise ValueError("conditions must contain exactly 2 condition names (t1, t2)")
+
+    color_norm = str(color_by).lower().strip()
+    if color_norm not in {"pattern", "delta"}:
+        raise ValueError("color_by must be 'pattern' or 'delta'")
+    label_norm = str(label_style).lower().strip()
+    if label_norm not in {"keywords", "representative", "module_name", "both"}:
+        raise ValueError(
+            "label_style must be 'keywords', 'representative', 'module_name', or 'both'"
+        )
+
+    mod_df, details = comp.summarize_modules(
+        conditions=cond_pair,
+        metric=metric,
+        agg=agg,
+        min_module_size=min_module_size,
+        sig_frac_cutoff=sig_frac_cutoff,
+        auto_network=True,
+        network_kwargs=network_kwargs,
+        return_details=True,
+    )
+    work = mod_df.copy()
+    if top_n is not None:
+        if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
+            raise ValueError("top_n must be a positive integer or None")
+        work = work.iloc[:top_n].copy()
+
+    c1, c2 = cond_pair[0], cond_pair[1]
+    resolved_metric = details["metric"]
+    p_type_resolved = comp.metadata.get("p_type", "adj")
+    metric_label = f"Module {agg} {_metric_axis_label(resolved_metric, p_type_resolved)}"
+
+    x = work[f"score_{c1}"].to_numpy(dtype=float)
+    y = work[f"score_{c2}"].to_numpy(dtype=float)
+    valid = np.isfinite(x) & np.isfinite(y)
+    work = work.loc[valid].reset_index(drop=True)
+    if work.empty:
+        raise ValueError("No modules with finite scores in both conditions")
+    x = work[f"score_{c1}"].to_numpy(dtype=float)
+    y = work[f"score_{c2}"].to_numpy(dtype=float)
+    n_terms = work["n_terms"].to_numpy(dtype=float)
+    sizes, _, _ = _compute_marker_sizes(
+        np.sqrt(n_terms), min_size=55.0, max_size=290.0, default_size=110.0
+    )
+
+    figsize, dpi, fontsize, _ = _resolve_display_params(
+        context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+    )
+
+    with _style_context_if(use_style):
+        created = ax is None
+        if created:
+            fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
+        else:
+            fig = ax.figure
+
+        # Axis bounds: when all modules share the same sign, zoom tightly and
+        # independently on x and y so bubbles spread generously across the canvas.
+        x_lo_raw, x_hi_raw = float(np.nanmin(x)), float(np.nanmax(x))
+        y_lo_raw, y_hi_raw = float(np.nanmin(y)), float(np.nanmax(y))
+        lo_all = min(x_lo_raw, y_lo_raw)
+        hi_all = max(x_hi_raw, y_hi_raw)
+        all_same_sign = (lo_all > 0) or (hi_all < 0)
+        do_zoom = all_same_sign if zoom_to_data == "auto" else bool(zoom_to_data)
+        if resolved_metric in {"nes", "signed_neg_log10_fdr"} and not do_zoom:
+            lim = max(abs(lo_all), abs(hi_all)) + max((hi_all - lo_all) * 0.16, 0.25)
+            x_lo, x_hi = -lim, lim
+            y_lo, y_hi = -lim, lim
+        else:
+            x_span_raw = max(x_hi_raw - x_lo_raw, 0.15)
+            y_span_raw = max(y_hi_raw - y_lo_raw, 0.15)
+            x_lo = x_lo_raw - x_span_raw * 0.16
+            x_hi = x_hi_raw + x_span_raw * 0.16
+            y_lo = y_lo_raw - y_span_raw * 0.20
+            y_hi = y_hi_raw + y_span_raw * 0.20
+            if resolved_metric == "neg_log10_fdr":
+                x_lo = max(0.0, x_lo)
+                y_lo = max(0.0, y_lo)
+        lo_b, hi_b = y_lo, y_hi
+        ax.set_xlim(x_lo, x_hi)
+        ax.set_ylim(y_lo, y_hi)
+
+        if show_zero_lines and resolved_metric in {"nes", "signed_neg_log10_fdr"}:
+            if y_lo < 0.0 < y_hi:
+                ax.axhline(0.0, color="#B0B7C3", linestyle="-", linewidth=0.9, zorder=1)
+            if x_lo < 0.0 < x_hi:
+                ax.axvline(0.0, color="#B0B7C3", linestyle="-", linewidth=0.9, zorder=1)
+        if show_diagonal:
+            d_lo = max(x_lo, y_lo)
+            d_hi = min(x_hi, y_hi)
+            if d_hi > d_lo:
+                ax.plot(
+                    [d_lo, d_hi],
+                    [d_lo, d_hi],
+                    color="#8C929B",
+                    linestyle="--",
+                    linewidth=1.0,
+                    alpha=0.8,
+                    zorder=1,
+                )
+
+        if show_iqr:
+            lx1 = work[f"iqr_low_{c1}"].to_numpy(dtype=float)
+            hx1 = work[f"iqr_high_{c1}"].to_numpy(dtype=float)
+            ly2 = work[f"iqr_low_{c2}"].to_numpy(dtype=float)
+            hy2 = work[f"iqr_high_{c2}"].to_numpy(dtype=float)
+            for i in range(len(work)):
+                if np.isfinite(lx1[i]) and np.isfinite(hx1[i]):
+                    ax.plot(
+                        [lx1[i], hx1[i]],
+                        [y[i], y[i]],
+                        color="#9AA0A6",
+                        alpha=0.45,
+                        lw=1.2,
+                        zorder=2,
+                    )
+                if np.isfinite(ly2[i]) and np.isfinite(hy2[i]):
+                    ax.plot(
+                        [x[i], x[i]],
+                        [ly2[i], hy2[i]],
+                        color="#9AA0A6",
+                        alpha=0.45,
+                        lw=1.2,
+                        zorder=2,
+                    )
+
+        if color_norm == "pattern":
+            pats = work["dominant_pattern"].tolist()
+            colors = [PATTERN_COLORS.get(p, "#9E9E9E") for p in pats]
+            ax.scatter(
+                x,
+                y,
+                s=sizes,
+                c=colors,
+                alpha=0.9,
+                edgecolors="white",
+                linewidths=1.2,
+                zorder=4,
+            )
+            seen_pats = [p for p in _PATTERN_ORDER if p in pats] + [
+                p for p in dict.fromkeys(pats) if p not in _PATTERN_ORDER
+            ]
+            handles = [
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor=PATTERN_COLORS.get(p, "#9E9E9E"),
+                    markersize=7.5,
+                    label=p,
+                )
+                for p in seen_pats
+            ]
+            ax.legend(
+                handles=handles,
+                title="Module pattern",
+                loc="upper left",
+                bbox_to_anchor=(1.02, 1.0),
+                frameon=False,
+                fontsize=max(fontsize - 1.5, 7.5),
+                title_fontsize=max(fontsize - 1.0, 8.0),
+            )
+        else:
+            delta_vals = work["delta"].to_numpy(dtype=float)
+            dlim = max(float(np.abs(delta_vals[np.isfinite(delta_vals)]).max()), 1e-6)
+            sc = ax.scatter(
+                x,
+                y,
+                s=sizes,
+                c=delta_vals,
+                cmap=get_cmap("scat_BuRd")
+                if cmap is None
+                else (get_cmap(cmap) if isinstance(cmap, str) else cmap),
+                norm=TwoSlopeNorm(vmin=-dlim, vcenter=0.0, vmax=dlim),
+                alpha=0.92,
+                edgecolors="#1F2933",
+                linewidths=0.9,
+                zorder=4,
+            )
+            cbar = fig.colorbar(sc, ax=ax, shrink=0.68, pad=0.03)
+            cbar.set_label(f"Δ ({c2} − {c1})", fontsize=max(fontsize - 0.8, 8.0))
+
+        # Subtle quadrant / diagonal corner annotations
+        if show_quadrant_labels and resolved_metric in {"nes", "signed_neg_log10_fdr"}:
+            q_kw = {
+                "fontsize": max(fontsize - 2.0, 7.2),
+                "color": "#6B7280",
+                "alpha": 0.85,
+                "zorder": 2,
+            }
+            if lo_b < 0.0 < hi_b:
+                ax.text(
+                    0.98, 0.98, "Persistent ↑", transform=ax.transAxes, ha="right", va="top", **q_kw
+                )
+                ax.text(
+                    0.02,
+                    0.02,
+                    "Persistent ↓",
+                    transform=ax.transAxes,
+                    ha="left",
+                    va="bottom",
+                    **q_kw,
+                )
+                ax.text(
+                    0.02,
+                    0.98,
+                    "Reversal (− → +)",
+                    transform=ax.transAxes,
+                    ha="left",
+                    va="top",
+                    **q_kw,
+                )
+                ax.text(
+                    0.98,
+                    0.02,
+                    "Reversal (+ → −)",
+                    transform=ax.transAxes,
+                    ha="right",
+                    va="bottom",
+                    **q_kw,
+                )
+            else:
+                ax.text(
+                    0.03,
+                    0.97,
+                    f"Higher in {c2}",
+                    transform=ax.transAxes,
+                    ha="left",
+                    va="top",
+                    **q_kw,
+                )
+                ax.text(
+                    0.97,
+                    0.03,
+                    f"Higher in {c1}",
+                    transform=ax.transAxes,
+                    ha="right",
+                    va="bottom",
+                    **q_kw,
+                )
+
+        # Label top modules cleanly (prioritize largest shifts + largest modules)
+        if top_n_labels is None or top_n_labels >= len(work):
+            label_indices = list(range(len(work)))
+        else:
+            rank_score = work["abs_delta"].fillna(0.0).rank(pct=True) + work["n_terms"].rank(
+                pct=True
+            )
+            label_indices = list(rank_score.nlargest(int(top_n_labels)).index)
+
+        if repel_labels and label_indices:
+            # Deterministic two-sided callout layout with guaranteed vertical spacing
+            # and crisp leader lines so every label unambiguously points to its bubble.
+            cx = float(np.median(x[label_indices]))
+            left_idx = [i for i in label_indices if x[i] < cx]
+            right_idx = [i for i in label_indices if x[i] >= cx]
+            # Rebalance if one side is heavily skewed (e.g. tight cluster)
+            ordered_by_x = sorted(label_indices, key=lambda i: (x[i], -y[i]))
+            if abs(len(left_idx) - len(right_idx)) > 2 and len(label_indices) >= 4:
+                half = len(ordered_by_x) // 2
+                left_idx = ordered_by_x[:half]
+                right_idx = ordered_by_x[half:]
+
+            axis_span = y_hi - y_lo
+            x_span_now = x_hi - x_lo
+            # Expand x-limits so left/right callout columns stay well inside the frame
+            x_pad_extra = x_span_now * 0.62
+            ax.set_xlim(x_lo - x_pad_extra, x_hi + x_pad_extra)
+            x_left_anchor = x_lo - x_pad_extra * 0.08
+            x_right_anchor = x_hi + x_pad_extra * 0.08
+
+            def _spread_y(indices: list[int]) -> list[tuple[int, float]]:
+                if not indices:
+                    return []
+                # Sort bottom-to-top so leader lines stay uncrossed
+                sorted_idx = sorted(indices, key=lambda i: (y[i], x[i]))
+                k = len(sorted_idx)
+                y_lo_slot = lo_b + axis_span * 0.08
+                y_hi_slot = hi_b - axis_span * 0.08
+                min_gap = min(axis_span * 0.085, (y_hi_slot - y_lo_slot) / max(k, 1))
+                ys = [float(np.clip(y[i], y_lo_slot, y_hi_slot)) for i in sorted_idx]
+                # Forward pass: enforce minimum gap going upward
+                for j in range(1, k):
+                    if ys[j] - ys[j - 1] < min_gap:
+                        ys[j] = ys[j - 1] + min_gap
+                # Shift down if top overflowed
+                if ys[-1] > y_hi_slot:
+                    shift = ys[-1] - y_hi_slot
+                    ys = [v - shift for v in ys]
+                # Backward pass: enforce minimum gap going downward
+                for j in range(k - 2, -1, -1):
+                    if ys[j + 1] - ys[j] < min_gap:
+                        ys[j] = ys[j + 1] - min_gap
+                # Final clamp to evenly spaced slots if still crowded
+                if ys[0] < y_lo_slot:
+                    ys = list(np.linspace(y_lo_slot, y_hi_slot, k))
+                return list(zip(sorted_idx, ys))
+
+            # Highlight labeled bubbles with a crisp dark ring
+            ax.scatter(
+                x[label_indices],
+                y[label_indices],
+                s=sizes[label_indices],
+                facecolors="none",
+                edgecolors="#111827",
+                linewidths=1.4,
+                zorder=5,
+            )
+
+            bbox_kw = {
+                "boxstyle": "round,pad=0.20",
+                "facecolor": "white",
+                "edgecolor": "#D1D5DB",
+                "linewidth": 0.6,
+                "alpha": 0.90,
+            }
+            for side_pairs, x_anc, ha in (
+                (_spread_y(left_idx), x_left_anchor, "right"),
+                (_spread_y(right_idx), x_right_anchor, "left"),
+            ):
+                for i, y_slot in side_pairs:
+                    lbl = _format_module_label(
+                        work.iloc[i],
+                        label_style=label_norm,
+                        show_count=True,
+                        max_label_len=max_label_len,
+                    )
+                    ax.annotate(
+                        lbl,
+                        xy=(x[i], y[i]),
+                        xytext=(x_anc, y_slot),
+                        ha=ha,
+                        va="center",
+                        fontsize=max(fontsize - 1.6, 7.4),
+                        color="#111827",
+                        bbox=bbox_kw,
+                        arrowprops={
+                            "arrowstyle": "-|>,head_length=0.35,head_width=0.18",
+                            "color": "#4B5563",
+                            "lw": 0.8,
+                            "alpha": 0.85,
+                            "shrinkA": 2,
+                            "shrinkB": 5,
+                            "connectionstyle": "arc3,rad=0.0",
+                        },
+                        zorder=6,
+                    )
+            ax.set_aspect("auto")
+        else:
+            for i in label_indices:
+                lbl = _format_module_label(
+                    work.iloc[i],
+                    label_style=label_norm,
+                    show_count=True,
+                    max_label_len=max_label_len,
+                )
+                ax.text(
+                    x[i],
+                    y[i],
+                    lbl,
+                    fontsize=max(fontsize - 1.5, 7.5),
+                    color="#1F2933",
+                    zorder=5,
+                )
+            ax.set_aspect("equal", adjustable="box")
+
+        ax.set_xlabel(f"{c1} — {metric_label}", fontsize=fontsize)
+        ax.set_ylabel(f"{c2} — {metric_label}", fontsize=fontsize)
+        ax.grid(linestyle=":", alpha=0.35, zorder=0)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.set_title(
+            f"Functional Module Shift ({c1} vs {c2})" if title is None else title,
+            fontsize=fontsize + 0.8,
+            pad=10,
+        )
+        _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
+
+    if return_data:
+        details["displayed_modules"] = work
+        return fig, ax, details
     return fig, ax

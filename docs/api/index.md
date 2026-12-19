@@ -377,6 +377,8 @@ dependency).
 
 See {doc}`../user_guide/temporal_enrichment` for complete signatures and examples of
 `prepare_comparative_enrichment`, `EnrichmentComparison.with_network`,
+`EnrichmentComparison.summarize_modules`, `EnrichmentComparison.merge_modules`,
 `run_temporal_enrichment`, `pl.compare_enrichment_map`, `pl.enrich_sankey_plot`,
-`pl.compare_lollipop_plot`, `pl.compare_enrichment_scatter`, and
+`pl.compare_lollipop_plot`, `pl.compare_enrichment_scatter`,
+`pl.compare_module_plot`, `pl.compare_module_scatter`, and
 `pl.temporal_enrichment_heatmap`.

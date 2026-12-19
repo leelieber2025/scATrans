@@ -6,6 +6,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.6] - 2026-12-19
+
+### Added
+
+- **Functional module grouping & summarization** in `EnrichmentComparison`:
+  - `with_network()` now supports EnrichmentMap `similarity="combined"`
+    (`0.5 * Jaccard + 0.5 * Overlap`), DAVID `similarity="kappa"`, and
+    `similarity="hybrid"` (gene overlap fused with pure-NumPy TF-IDF term-name
+    cosine similarity via `text_weight=0.3`), pure-NumPy Markov Clustering
+    (`cluster_method="mcl"`, `inflation=2.0`), and automatic biological keyword
+    module labels (`module_label_by="keywords"`).
+  - `EnrichmentComparison.summarize_modules()` aggregates hundreds or thousands
+    of GO/KEGG pathways into per-module temporal scores, within-module IQR
+    spread, significant-term fractions, pattern breakdowns, unique gene counts,
+    and inter-module gene-overlap edges.
+  - `EnrichmentComparison.merge_modules()` merges selected fine-grained modules
+    into custom higher-level biological themes while preserving full
+    compatibility with all module-level and drill-down plotters.
+- **Module-level temporal comparison plots**:
+  - `pl.compare_module_plot`: paired 2-timepoint dumbbell-bubble plot (with
+    within-module IQR whiskers, `% sig` bubble area, and aligned right-hand
+    term-pattern breakdown bar), automatically switching to a Module × Timepoint
+    bubble matrix for 3+ timepoints.
+  - `pl.compare_module_scatter`: 2D module shift scatter (`T1` vs `T2`) with
+    adaptive data-range zoom, IQR crosshairs, and deterministic two-sided
+    arrowed callout labels.
+  - `pl.compare_enrichment_map(..., level="module")`: collapsed super-node
+    split-semicircle module network with automatic high-contrast sequential
+    scaling when all modules share the same sign.
+  - One-line module drill-down (`module="M1"` or list) across
+    `pl.compare_lollipop_plot`, `pl.compare_enrichment_scatter`, and
+    `pl.temporal_enrichment_heatmap`.
+- **Publication-grade default palettes & tutorial**:
+  - Upgraded temporal comparison defaults to Nature NPG condition colors
+    (`#3C5488` / `#E64B35`) and curated `scat_BuRd` / `scat_YlOrRd` /
+    `scat_ScienceBlue` colormaps across `pl._temporal_compare`,
+    `pl._temporal` (`level="module"`), and `pl._diagnostics.gamma_shrinkage_plot`.
+  - Updated `docs/tutorials/t_gse248765_temporal_comparison.ipynb` with
+    executed Section 7 (module summarization, dumbbell-bubble, 2D shift scatter,
+    collapsed module network, and single-module drill-down) and unified Nature /
+    Cell publication styling across all figures, plus updated user-guide and API
+    documentation.
+
+### Fixed
+
+- Fixed `pl.temporal_enrichment_heatmap(group_by="module")` reading `"module"`
+  instead of `"module_id"` and casting string module IDs (`"M1"`) with `int()`.
+
 ## [0.11.5] - 2026-12-13
 
 ### Added

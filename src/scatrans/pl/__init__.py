@@ -103,6 +103,8 @@ from ._temporal import compare_enrichment_map, enrich_sankey_plot
 from ._temporal_compare import (
     compare_enrichment_scatter,
     compare_lollipop_plot,
+    compare_module_plot,
+    compare_module_scatter,
     temporal_enrichment_heatmap,
 )
 from ._volcano import (
@@ -123,6 +125,8 @@ __all__ = [
     "compare_enrichment_map",
     "compare_lollipop_plot",
     "compare_enrichment_scatter",
+    "compare_module_plot",
+    "compare_module_scatter",
     "temporal_enrichment_heatmap",
     "enrich_sankey_plot",
     "set_style",

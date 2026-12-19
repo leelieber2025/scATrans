@@ -346,6 +346,19 @@ so multipanel layouts do not clip an exterior legend.
   significance stars (`*`/`**`/`***`), optional cell values, and explicit
   missing-cell (`×`) rendering. See {doc}`temporal_enrichment`.
 
+- `scat.pl.compare_module_plot(comparison, style="auto", min_module_size=2, ...)` —
+  module-level temporal enrichment comparison that summarizes hundreds or
+  thousands of redundant GO/KEGG pathways into functional modules: renders a
+  paired `T1 -> T2` dumbbell-bubble plot (with within-module IQR whiskers, `% sig`
+  bubble sizing, and aligned right-hand term-pattern breakdown bar) for 2
+  timepoints and a Module × Timepoint bubble matrix for 3+ timepoints. See
+  {doc}`temporal_enrichment`.
+
+- `scat.pl.compare_module_scatter(comparison, color_by="pattern", ...)` —
+  2D module-level shift scatter (`T1` vs `T2`) with adaptive data-range zoom,
+  within-module IQR crosshairs, and deterministic two-sided arrowed callout
+  labels. See {doc}`temporal_enrichment`.
+
 - `scat.pl.savefig(fig, path)` — save a matplotlib Figure with the same
   vector-text contract as `save_path=` (TrueType in PDF/PS; SVG as `<text>`).
   During PDF/SVG/EPS/PS export, any `path_effects` on text artists are

@@ -28,6 +28,7 @@ from ..enrich.temporal import (
     _normalize_terms_filter,
     prepare_comparative_enrichment,
 )
+from ._palettes import get_cmap
 from ._style import _maybe_repel_labels, _resolve_display_params, _style_context_if
 from ._utils import _save_and_maybe_show
 
@@ -163,11 +164,322 @@ def _comparison(results, condition_order, fdr_cutoff, prepare_kwargs, p_type=Non
     )
 
 
+def _render_collapsed_module_map(
+    comp: EnrichmentComparison,
+    *,
+    resolved_color_by: str,
+    resolved_cmap,
+    user_cmap_provided: bool,
+    vmin,
+    vmax,
+    min_cluster_size: int,
+    module_edge_cutoff: float,
+    mask_nonsignificant: bool,
+    label_top_n,
+    label_repel: bool,
+    node_scale: float,
+    seed: int,
+    figsize,
+    dpi: int,
+    fontsize: float,
+    title,
+    ax,
+    save_path,
+    show: bool,
+    use_style: bool,
+    return_data: bool,
+):
+    """Render a collapsed module-level super-node split-sector enrichment map."""
+    from ._enrichment import _spring_layout
+
+    metric = "nes" if resolved_color_by == "NES" else "neg_log10_fdr"
+    mod_df, details = comp.summarize_modules(
+        metric=metric,
+        min_module_size=min_cluster_size,
+        auto_network=True,
+        return_details=True,
+    )
+    order = list(details["conditions"])
+    score_mat = details["score_matrix"]
+    status_mat = details["status_matrix"]
+    mod_edges = details["module_edges"]
+    mod_ids = list(mod_df["module_id"])
+    n_mod = len(mod_ids)
+    idx_map = {m: i for i, m in enumerate(mod_ids)}
+
+    filt_edges = mod_edges.loc[mod_edges["similarity"] >= module_edge_cutoff].reset_index(drop=True)
+    pairs = [(idx_map[r["source"]], idx_map[r["target"]]) for _, r in filt_edges.iterrows()]
+    weights = filt_edges["similarity"].astype(float).tolist()
+
+    coords = _spring_layout(n_mod, pairs, weights, seed=seed)
+    # Pack disconnected components cleanly
+    adj = {i: set() for i in range(n_mod)}
+    for i, j in pairs:
+        adj[i].add(j)
+        adj[j].add(i)
+    remaining, comps = set(range(n_mod)), []
+    while remaining:
+        q, c = [min(remaining)], []
+        remaining.remove(q[0])
+        while q:
+            u = q.pop()
+            c.append(u)
+            nbrs = sorted(adj[u] & remaining)
+            remaining.difference_update(nbrs)
+            q.extend(nbrs)
+        comps.append(sorted(c))
+    if len(comps) > 1:
+        comps.sort(key=lambda x: (-len(x), x[0]))
+        cols_grid = int(np.ceil(np.sqrt(len(comps))))
+        largest = max(len(comps[0]), 1)
+        for ci, c_nodes in enumerate(comps):
+            sub = coords[c_nodes]
+            sub = sub - sub.mean(axis=0)
+            ext = max(float(np.ptp(sub, axis=0).max()), 1e-6)
+            sub = sub / ext * np.sqrt(len(c_nodes) / largest) * 1.15
+            center = np.array([ci % cols_grid, -(ci // cols_grid)], dtype=float) * 2.2
+            coords[c_nodes] = sub + center
+    if n_mod > 0:
+        coords = coords - coords.mean(axis=0)
+        span = max(float(np.ptp(coords, axis=0).max()), 1.0)
+        coords = coords / span * max(3.2, np.sqrt(n_mod) * 1.45)
+
+    n_terms_arr = mod_df["n_terms"].to_numpy(dtype=float)
+    sqrt_t = np.sqrt(np.maximum(n_terms_arr, 1.0))
+    lo_t, hi_t = float(sqrt_t.min()), float(sqrt_t.max())
+    if np.isclose(lo_t, hi_t):
+        radii = np.full(n_mod, 0.22 * node_scale, dtype=float)
+    else:
+        radii = (0.14 + 0.17 * (sqrt_t - lo_t) / (hi_t - lo_t)) * node_scale
+
+    # Push apart overlapping super-nodes with generous breathing room for labels
+    for _ in range(120):
+        moved = False
+        for i in range(n_mod):
+            for j in range(i + 1, n_mod):
+                diff = coords[j] - coords[i]
+                dist = float(np.hypot(diff[0], diff[1]))
+                min_d = (radii[i] + radii[j]) * 2.45
+                if dist < min_d:
+                    direction = (
+                        diff / dist
+                        if dist > 1e-6
+                        else np.array([np.cos(i + j + 0.5), np.sin(i + j + 0.5)])
+                    )
+                    shift = 0.5 * (min_d - dist + 1e-4) * direction
+                    coords[i] -= shift
+                    coords[j] += shift
+                    moved = True
+        if not moved:
+            break
+
+    vals = score_mat.to_numpy(dtype=float)
+    finite = vals[np.isfinite(vals)]
+    effective_cmap = resolved_cmap
+    if resolved_color_by == "NES":
+        if vmin is not None and vmax is not None:
+            lo_c, hi_c = float(vmin), float(vmax)
+            if not np.isfinite(lo_c) or not np.isfinite(hi_c) or hi_c <= lo_c:
+                raise ValueError("vmin and vmax must be finite with vmax > vmin")
+            if not user_cmap_provided and lo_c >= 0.0:
+                effective_cmap = "scat_YlOrRd"
+            elif not user_cmap_provided and hi_c <= 0.0:
+                effective_cmap = "scat_ScienceBlue"
+            norm = Normalize(vmin=lo_c, vmax=hi_c)
+            color_bounds = (lo_c, hi_c)
+        elif finite.size and (float(finite.min()) > 0.0 or float(finite.max()) < 0.0):
+            # All modules share the same sign: zoom color range to actual data span
+            # with a high-contrast sequential palette so left vs right shifts stand out.
+            d_lo, d_hi = float(finite.min()), float(finite.max())
+            pad_c = max((d_hi - d_lo) * 0.08, 0.05)
+            lo_c = (
+                float(vmin)
+                if vmin is not None
+                else (max(0.0, d_lo - pad_c) if d_lo > 0 else d_lo - pad_c)
+            )
+            hi_c = (
+                float(vmax)
+                if vmax is not None
+                else (min(0.0, d_hi + pad_c) if d_hi < 0 else d_hi + pad_c)
+            )
+            if not user_cmap_provided:
+                effective_cmap = "scat_YlOrRd" if d_lo > 0 else "scat_ScienceBlue"
+            norm = Normalize(vmin=lo_c, vmax=hi_c)
+            color_bounds = (lo_c, hi_c)
+        else:
+            lim = max(float(np.abs(finite).max()), 1e-6) if finite.size else 1.0
+            if vmin is not None or vmax is not None:
+                lim = max(
+                    abs(vmin if vmin is not None else vmax), abs(vmax if vmax is not None else vmin)
+                )
+            if not user_cmap_provided:
+                effective_cmap = "scat_BuRd"
+            norm = Normalize(vmin=-lim, vmax=lim)
+            color_bounds = (-lim, lim)
+        cbar_label = "Module Median NES"
+    else:
+        lo_c = 0.0 if vmin is None else float(vmin)
+        hi_c = (
+            max(float(finite.max()), 1.0) if (vmax is None and finite.size) else float(vmax or 1.0)
+        )
+        if not user_cmap_provided:
+            effective_cmap = "scat_YlOrRd"
+        norm = Normalize(vmin=lo_c, vmax=hi_c)
+        color_bounds = (lo_c, hi_c)
+        cbar_label = "Module Median -log10(FDR)"
+    cmap_obj = get_cmap(effective_cmap) if isinstance(effective_cmap, str) else effective_cmap
+
+    with _style_context_if(use_style):
+        created = ax is None
+        if created:
+            fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
+        else:
+            fig = ax.figure
+
+        # Draw inter-module overlap edges
+        for (i, j), w in zip(pairs, weights):
+            lw = 0.8 + 3.6 * min(w, 1.0)
+            ax.plot(
+                [coords[i, 0], coords[j, 0]],
+                [coords[i, 1], coords[j, 1]],
+                color="#B0B7C3",
+                linewidth=lw,
+                alpha=0.6,
+                zorder=1,
+            )
+
+        # Draw split-sector super-nodes
+        k_cond = len(order)
+        for i, mid in enumerate(mod_ids):
+            cx, cy = float(coords[i, 0]), float(coords[i, 1])
+            r = float(radii[i])
+            for ci, c in enumerate(order):
+                if k_cond == 2:
+                    t1, t2 = (90.0, 270.0) if ci == 0 else (-90.0, 90.0)
+                else:
+                    step = 360.0 / k_cond
+                    t2 = 90.0 - ci * step
+                    t1 = t2 - step
+                st = str(status_mat.loc[mid, c])
+                sc = float(score_mat.loc[mid, c])
+                if st == "Missing" or not np.isfinite(sc):
+                    wedge = Wedge(
+                        (cx, cy),
+                        r,
+                        t1,
+                        t2,
+                        facecolor="#FFFFFF",
+                        edgecolor="#2B2D42",
+                        linewidth=1.1,
+                        hatch="///",
+                        zorder=3,
+                    )
+                elif mask_nonsignificant and st == "Not significant":
+                    wedge = Wedge(
+                        (cx, cy),
+                        r,
+                        t1,
+                        t2,
+                        facecolor="#D9D9D9",
+                        edgecolor="#2B2D42",
+                        linewidth=1.1,
+                        zorder=3,
+                    )
+                else:
+                    wedge = Wedge(
+                        (cx, cy),
+                        r,
+                        t1,
+                        t2,
+                        facecolor=cmap_obj(norm(sc)),
+                        edgecolor="#2B2D42",
+                        linewidth=1.1,
+                        zorder=3,
+                    )
+                ax.add_patch(wedge)
+            # Crisp outer ring
+            ax.add_patch(
+                Circle((cx, cy), r, facecolor="none", edgecolor="#1F2933", linewidth=1.3, zorder=4)
+            )
+
+        # Module labels (respect label_top_n; auto-cap to 14 on dense maps)
+        effective_label_n = min(n_mod, 14) if label_top_n is None else min(n_mod, int(label_top_n))
+        texts = []
+        for i in range(effective_label_n):
+            mid = mod_ids[i]
+            row = mod_df.iloc[i]
+            kw = str(row.get("keywords", "") or "").strip()
+            kw_short = " · ".join(kw.split(" · ")[:2]) if kw else str(row["module_name"])
+            short = textwrap.fill(f"{mid}: {kw_short} (n={int(row['n_terms'])})", width=22)
+            texts.append(
+                ax.text(
+                    coords[i, 0],
+                    coords[i, 1] + radii[i] * 1.15,
+                    short,
+                    ha="center",
+                    va="bottom",
+                    fontsize=max(fontsize - 1.3, 7.2),
+                    color="#111827",
+                    bbox={
+                        "boxstyle": "round,pad=0.16",
+                        "facecolor": "white",
+                        "edgecolor": "none",
+                        "alpha": 0.72,
+                    },
+                    zorder=6,
+                )
+            )
+        if label_repel and texts:
+            _maybe_repel_labels(texts, coords[:, 0], coords[:, 1], ax)
+
+        max_r = float(radii.max()) if len(radii) else 0.25
+        pad = max_r * 3.0
+        ax.set_xlim(float(coords[:, 0].min()) - pad, float(coords[:, 0].max()) + pad)
+        ax.set_ylim(float(coords[:, 1].min()) - pad, float(coords[:, 1].max()) + pad)
+        ax.set_aspect("equal", adjustable="datalim")
+        ax.axis("off")
+
+        sm = plt.cm.ScalarMappable(norm=norm, cmap=cmap_obj)
+        sm.set_array([])
+        cbar = fig.colorbar(sm, ax=ax, shrink=0.58, pad=0.02, fraction=0.035)
+        cbar.set_label(cbar_label, fontsize=max(fontsize - 0.5, 8.0))
+        if created:
+            _draw_sector_key(fig, order, max(fontsize - 1.0, 7.5), (0.80, 0.04, 0.16, 0.18))
+
+        default_title = (
+            f"Collapsed Module Network ({order[0]} vs {order[1]})"
+            if len(order) == 2
+            else "Collapsed Temporal Module Network"
+        )
+        ax.set_title(default_title if title is None else title, fontsize=fontsize + 1.5, pad=10)
+        _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
+
+    if return_data:
+        mod_out = mod_df.copy()
+        mod_out["x"] = coords[:, 0]
+        mod_out["y"] = coords[:, 1]
+        mod_out["radius"] = radii
+        return (
+            fig,
+            ax,
+            {
+                "modules": mod_out,
+                "edges": filt_edges,
+                "comparison": comp,
+                "color_limits": color_bounds,
+                "summary": details,
+            },
+        )
+    return fig, ax
+
+
 def compare_enrichment_map(
     results,
     *,
     condition_order=None,
     terms=None,
+    level="term",
+    module_edge_cutoff=0.1,
     node_style="split",
     sector_size="equal",
     color_by=None,
@@ -229,6 +541,10 @@ def compare_enrichment_map(
     figsize, dpi, fontsize, _ = _resolve_display_params(
         context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
     )
+    if level not in {"term", "module"}:
+        raise ValueError("level must be 'term' or 'module'")
+    if not 0.0 <= module_edge_cutoff <= 1.0:
+        raise ValueError("module_edge_cutoff must be between 0 and 1")
     if node_style not in {"split", "facet"}:
         raise ValueError("node_style must be 'split' or 'facet'")
     sector_size_norm = str(sector_size).lower()
@@ -303,6 +619,31 @@ def compare_enrichment_map(
         comp = comp.with_network(**options)
     else:
         comp = deepcopy(comp)
+    if level == "module":
+        return _render_collapsed_module_map(
+            comp,
+            resolved_color_by=resolved_color_by,
+            resolved_cmap=resolved_cmap,
+            user_cmap_provided=(cmap is not None),
+            vmin=vmin,
+            vmax=vmax,
+            min_cluster_size=min_cluster_size,
+            module_edge_cutoff=module_edge_cutoff,
+            mask_nonsignificant=mask_nonsignificant,
+            label_top_n=label_top_n,
+            label_repel=label_repel,
+            node_scale=node_scale,
+            seed=42 if seed is None else seed,
+            figsize=figsize,
+            dpi=dpi,
+            fontsize=fontsize,
+            title=title,
+            ax=ax,
+            save_path=save_path,
+            show=show,
+            use_style=use_style,
+            return_data=return_data,
+        )
     order = comp.condition_order
     keys = list(comp.nes_matrix.index)
     nodes = (

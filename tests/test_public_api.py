@@ -11,7 +11,7 @@ def test_all_exports_importable():
 def test_version_string():
     assert isinstance(scat.__version__, str)
     assert len(scat.__version__) > 0
-    assert scat.__version__ == "0.11.5"
+    assert scat.__version__ == "0.11.6"
 
 
 def test_submodules_exposed():

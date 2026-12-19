@@ -14,8 +14,11 @@ import pytest
 import scatrans as scat
 from scatrans.enrich.temporal import prepare_comparative_enrichment
 from scatrans.pl import (
+    compare_enrichment_map,
     compare_enrichment_scatter,
     compare_lollipop_plot,
+    compare_module_plot,
+    compare_module_scatter,
     temporal_enrichment_heatmap,
 )
 
@@ -285,3 +288,228 @@ def test_temporal_enrichment_heatmap_2tp_and_3tp():
         show=False,
     )
     plt.close(fig3)
+
+
+def _modular_gsea_2tp():
+    """Synthetic 2-timepoint GSEA data with 3 clear functional modules."""
+    terms = [
+        ("GO:0001", "Interferon alpha response", 2.3, 0.0005, 1.4, 0.01),
+        ("GO:0002", "Interferon gamma antiviral defense", 2.1, 0.001, 1.2, 0.02),
+        ("GO:0003", "Cytokine antiviral signaling", 1.9, 0.003, 0.4, 0.30),
+        ("GO:0004", "Mitotic cell cycle spindle", -1.8, 0.004, -2.4, 0.0002),
+        ("GO:0005", "Mitotic sister chromatid segregation", -1.6, 0.008, -2.2, 0.0005),
+        ("GO:0006", "DNA replication checkpoint", -0.5, 0.25, -2.0, 0.001),
+        ("GO:0007", "Oxidative phosphorylation ATP synthesis", 0.3, 0.40, 2.1, 0.001),
+        ("GO:0008", "Mitochondrial respiratory chain ATP", 0.2, 0.50, 1.9, 0.004),
+        ("GO:0009", "Mitochondrial electron transport", -0.2, 0.60, 1.8, 0.007),
+    ]
+    gene_sets = {
+        ("GO-BP", "GO:0001"): {f"IFN{i}" for i in range(1, 15)},
+        ("GO-BP", "GO:0002"): {f"IFN{i}" for i in range(3, 18)},
+        ("GO-BP", "GO:0003"): {f"IFN{i}" for i in range(5, 19)},
+        ("GO-BP", "GO:0004"): {f"CDK{i}" for i in range(1, 15)},
+        ("GO-BP", "GO:0005"): {f"CDK{i}" for i in range(3, 17)},
+        ("GO-BP", "GO:0006"): {f"CDK{i}" for i in range(6, 20)},
+        ("GO-BP", "GO:0007"): {f"ATP{i}" for i in range(1, 15)} | {"IFN1"},
+        ("GO-BP", "GO:0008"): {f"ATP{i}" for i in range(3, 17)} | {"CDK1"},
+        ("GO-BP", "GO:0009"): {f"ATP{i}" for i in range(5, 19)},
+    }
+    t1 = pd.DataFrame(
+        {
+            "Term": [x[0] for x in terms],
+            "Description": [x[1] for x in terms],
+            "NES": [x[2] for x in terms],
+            "p.adjust": [x[3] for x in terms],
+            "Gene_set_size": [len(gene_sets[("GO-BP", x[0])]) for x in terms],
+            "database": ["GO-BP"] * len(terms),
+        }
+    )
+    t2 = pd.DataFrame(
+        {
+            "Term": [x[0] for x in terms],
+            "Description": [x[1] for x in terms],
+            "NES": [x[4] for x in terms],
+            "p.adjust": [x[5] for x in terms],
+            "Gene_set_size": [len(gene_sets[("GO-BP", x[0])]) for x in terms],
+            "database": ["GO-BP"] * len(terms),
+        }
+    )
+    return {"Day 1": t1, "Week 1": t2}, gene_sets
+
+
+def test_hybrid_kappa_combined_mcl_and_summarize_modules():
+    results, gene_sets = _modular_gsea_2tp()
+    comp = prepare_comparative_enrichment(
+        results,
+        condition_order=["Day 1", "Week 1"],
+        gene_sets=gene_sets,
+    )
+    for sim_metric in ("combined", "kappa", "hybrid"):
+        net = comp.with_network(
+            similarity=sim_metric,
+            min_similarity=0.2,
+            cluster_method="mcl",
+            module_label_by="keywords",
+        )
+        assert not net.module_table.empty
+        assert {"module_id", "module_name", "keywords", "module_size"}.issubset(
+            net.module_table.columns
+        )
+        assert net.module_table["module_id"].nunique() >= 2
+
+    net_hybrid = comp.with_network(
+        similarity="hybrid",
+        min_similarity=0.2,
+        cluster_method="mcl",
+        module_label_by="keywords",
+    )
+    mod_df, details = net_hybrid.summarize_modules(min_module_size=2, return_details=True)
+    assert len(mod_df) >= 2
+    assert {"score_Day 1", "score_Week 1", "delta", "dominant_pattern", "n_terms"}.issubset(
+        mod_df.columns
+    )
+    assert list(details["score_matrix"].columns) == ["Day 1", "Week 1"]
+    assert "module_edges" in details
+
+
+def test_compare_module_plots_and_collapsed_map_and_drilldown():
+    results, gene_sets = _modular_gsea_2tp()
+    comp = prepare_comparative_enrichment(
+        results,
+        condition_order=["Day 1", "Week 1"],
+        gene_sets=gene_sets,
+        build_network=True,
+        similarity="hybrid",
+        min_similarity=0.2,
+        cluster_method="mcl",
+        module_label_by="keywords",
+    )
+
+    # 1. Module paired dumbbell + composition panel (2 timepoints)
+    fig1, axes1, d1 = compare_module_plot(
+        comp,
+        min_module_size=2,
+        show_iqr=True,
+        show_composition=True,
+        show=False,
+        return_data=True,
+    )
+    assert isinstance(fig1, plt.Figure)
+    assert isinstance(axes1, tuple) and len(axes1) == 2
+    assert len(d1["displayed_modules"]) >= 2
+    plt.close(fig1)
+
+    # 2. Module 2D quadrant scatter (pattern & delta)
+    fig2, ax2, d2 = compare_module_scatter(
+        comp,
+        min_module_size=2,
+        color_by="pattern",
+        repel_labels=False,
+        show=False,
+        return_data=True,
+    )
+    assert isinstance(fig2, plt.Figure)
+    assert len(d2["displayed_modules"]) >= 2
+    plt.close(fig2)
+
+    fig2b, _ = compare_module_scatter(
+        comp,
+        min_module_size=2,
+        color_by="delta",
+        repel_labels=False,
+        show=False,
+    )
+    plt.close(fig2b)
+
+    # 3. Collapsed module network map
+    fig3, ax3, d3 = compare_enrichment_map(
+        comp,
+        level="module",
+        min_cluster_size=2,
+        module_edge_cutoff=0.01,
+        label_repel=False,
+        show=False,
+        return_data=True,
+    )
+    assert isinstance(fig3, plt.Figure)
+    assert len(d3["modules"]) >= 2
+    plt.close(fig3)
+
+    # 4. Drill-down & group_by="module"
+    first_mod = comp.module_table["module_id"].iloc[0]
+    fig4, _, d4 = compare_lollipop_plot(
+        comp,
+        module=first_mod,
+        show=False,
+        return_data=True,
+    )
+    assert len(d4) >= 1
+    plt.close(fig4)
+
+    fig5, _, d5 = temporal_enrichment_heatmap(
+        comp,
+        group_by="module",
+        show=False,
+        return_data=True,
+    )
+    assert "module" in d5["row_metadata"].columns
+    plt.close(fig5)
+
+    # 5. Public exports exist on scat.pl
+    assert hasattr(scat.pl, "compare_module_plot")
+    assert hasattr(scat.pl, "compare_module_scatter")
+
+
+def test_merge_modules_custom_themes_and_plotting():
+    results, gene_sets = _modular_gsea_2tp()
+    comp = prepare_comparative_enrichment(
+        results,
+        condition_order=["Day 1", "Week 1"],
+        gene_sets=gene_sets,
+        build_network=True,
+        similarity="hybrid",
+        min_similarity=0.2,
+        cluster_method="mcl",
+        module_label_by="keywords",
+    )
+    orig_ids = list(dict.fromkeys(comp.module_table["module_id"]))
+    assert len(orig_ids) >= 2
+
+    merged = comp.merge_modules(
+        {"Core Macro Theme": orig_ids[:2]},
+        keep_unlisted=True,
+    )
+    # Original object is untouched
+    assert len(set(comp.module_table["module_id"])) == len(orig_ids)
+    assert len(set(merged.module_table["module_id"])) == len(orig_ids) - 1
+    assert "Core Macro Theme" in set(merged.module_table["module_name"])
+
+    # Summarize and plot merged macro modules directly
+    summary = merged.summarize_modules(min_module_size=1)
+    assert "Core Macro Theme" in set(summary["module_name"])
+
+    fig, _, _ = compare_enrichment_map(
+        merged,
+        level="module",
+        min_cluster_size=1,
+        label_repel=False,
+        show=False,
+        return_data=True,
+    )
+    plt.close(fig)
+
+    # Drill-down by custom theme name works seamlessly
+    fig_d, _, d_df = compare_lollipop_plot(
+        merged,
+        module="Core Macro Theme",
+        show=False,
+        return_data=True,
+    )
+    assert len(d_df) >= 2
+    plt.close(fig_d)
+
+    # Error guards: duplicate assignment and unknown module
+    with pytest.raises(ValueError, match="cannot be assigned to both"):
+        comp.merge_modules({"A": [orig_ids[0]], "B": [orig_ids[0]]})
+    with pytest.raises(ValueError, match="Unknown module"):
+        comp.merge_modules({"A": ["M999"]})

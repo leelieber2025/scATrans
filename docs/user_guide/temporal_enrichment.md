@@ -379,7 +379,54 @@ fig, ax, hm_data = scat.pl.temporal_enrichment_heatmap(
 
 All three functions support both GSEA (`metric="nes"` by default, or
 `"signed_neg_log10_fdr"`) and ORA (`metric="neg_log10_fdr"` by default), as well as
-`p_type="nominal"`.
+`p_type="nominal"` and one-line module drill-down via `module="M1"` (or a list of
+module IDs / custom theme names).
+
+## Functional module summarization for hundreds or thousands of GO/KEGG terms
+
+When hundreds or thousands of GO/KEGG pathways are significant, inspecting
+individual terms quickly becomes cluttered and dominated by redundant
+parent/child terms. Use `with_network()` with hybrid gene + text similarity,
+`summarize_modules()`, optional `merge_modules()`, and the module-level plotters:
+
+```python
+# 1. Cluster pathways into functional modules (hybrid gene + TF-IDF similarity)
+comp_mod = comparison_500.with_network(
+    similarity="hybrid",            # "jaccard" | "overlap" | "combined" | "kappa" | "hybrid"
+    text_weight=0.3,
+    min_similarity=0.25,
+    top_k=10,
+    cluster_method="leiden",        # "leiden" | "louvain" | "mcl" | None
+    resolution=1.0,                 # lower (e.g. 0.4-0.6) for coarser macro modules
+    module_label_by="keywords",     # TF-IDF biological keyword summary
+    seed=42,
+)
+mod_summary = comp_mod.summarize_modules(min_module_size=3)
+
+# Optional: merge fine-grained modules into custom macro-level biological themes
+comp_macro = comp_mod.merge_modules(
+    {"Immune & Cytokine": ["M1", "M4", "M5", "M6", "M11", "M22"]},
+    keep_unlisted=True,
+)
+
+# 2. Paired 2-timepoint module dumbbell-bubble + right-hand pattern breakdown
+fig, axes, mod_data = scat.pl.compare_module_plot(
+    comp_mod, top_n=15, min_module_size=3, show_iqr=True, show_composition=True,
+    return_data=True,
+)
+
+# 3. 2D module shift scatter (T1 vs T2) with IQR crosshairs & arrowed callouts
+fig, ax, msc_data = scat.pl.compare_module_scatter(
+    comp_mod, top_n=20, top_n_labels=10, color_by="delta", return_data=True,
+)
+
+# 4. Collapsed split-node module network + single-module drill-down
+fig, ax, mmap_data = scat.pl.compare_enrichment_map(
+    comp_mod, level="module", min_cluster_size=10, module_edge_cutoff=0.15,
+    return_data=True,
+)
+fig, ax = scat.pl.compare_lollipop_plot(comp_mod, module="M1", top_n=12, show_delta=True)
+```
 
 ## Reproducible demonstrations and API
 
@@ -400,7 +447,7 @@ actual PyDESeq2 and GSEA. All synthetic gene sets are illustrative.
 .. autofunction:: scatrans.prepare_comparative_enrichment
 
 .. autoclass:: scatrans.EnrichmentComparison
-   :members: with_network
+   :members: with_network, summarize_modules, merge_modules
 
 .. autofunction:: scatrans.run_temporal_enrichment
 
@@ -413,6 +460,10 @@ actual PyDESeq2 and GSEA. All synthetic gene sets are illustrative.
 .. autofunction:: scatrans.pl.compare_lollipop_plot
 
 .. autofunction:: scatrans.pl.compare_enrichment_scatter
+
+.. autofunction:: scatrans.pl.compare_module_plot
+
+.. autofunction:: scatrans.pl.compare_module_scatter
 
 .. autofunction:: scatrans.pl.temporal_enrichment_heatmap
 ```
