@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -220,7 +220,7 @@ def _compute_tfidf_matrix(term_names: list[str]) -> tuple[np.ndarray, list[str]]
     v = len(vocab_map)
     if v == 0:
         return np.zeros((n, 0), dtype=float), []
-    vocab = [None] * v
+    vocab: list[str] = [""] * v
     for tok, idx in vocab_map.items():
         vocab[idx] = tok
     tf = np.zeros((n, v), dtype=float)
@@ -1161,7 +1161,7 @@ class EnrichmentComparison:
 
     def merge_modules(
         self,
-        groups: Mapping[str, object],
+        groups: Mapping[str, str | Iterable[str]],
         *,
         keep_unlisted: bool = True,
         other_name: str | None = None,

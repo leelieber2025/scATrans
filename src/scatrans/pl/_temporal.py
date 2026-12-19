@@ -213,7 +213,7 @@ def _render_collapsed_module_map(
 
     coords = _spring_layout(n_mod, pairs, weights, seed=seed)
     # Pack disconnected components cleanly
-    adj = {i: set() for i in range(n_mod)}
+    adj: dict[int, set[int]] = {i: set() for i in range(n_mod)}
     for i, j in pairs:
         adj[i].add(j)
         adj[j].add(i)

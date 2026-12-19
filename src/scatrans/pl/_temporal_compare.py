@@ -2100,6 +2100,7 @@ def compare_module_plot(
             fracs_2d = frac_mat.loc[mod_ids, conds].to_numpy(dtype=float)
             st_2d = status_mat.loc[mod_ids, conds].to_numpy()
             fin_vals = vals_2d[np.isfinite(vals_2d)]
+            norm: Normalize
             if resolved_metric in {"nes", "signed_neg_log10_fdr"}:
                 lim = max(float(np.abs(fin_vals).max()), 1e-6) if fin_vals.size else 1.0
                 norm = TwoSlopeNorm(vmin=-lim, vcenter=0.0, vmax=lim)
