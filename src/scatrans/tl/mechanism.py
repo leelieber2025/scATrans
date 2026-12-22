@@ -145,6 +145,8 @@ def annotate_mechanism_class(
     logfc_col: str = "logFC",
     class_threshold: float | None = None,
     preset: str | None = None,
+    se_col: str | None = "unspliced_excess_se",
+    uncertainty_z_threshold: float | None = 1.96,
     reliability: float = 1.0,
     suppress_hard_labels_when_unreliable: bool = True,
     min_reliability_for_hard_labels: float = _DEFAULT_MIN_RELIABILITY_FOR_HARD_LABELS,
@@ -257,6 +259,8 @@ def annotate_mechanism_class(
 
     if class_threshold < 0:
         raise ValueError("class_threshold must be >= 0")
+    if uncertainty_z_threshold is not None and uncertainty_z_threshold < 0:
+        raise ValueError("uncertainty_z_threshold must be >= 0 or None")
     if not 0.0 <= reliability <= 1.0:
         raise ValueError("reliability must be in [0, 1]")
     if not 0.0 <= min_reliability_for_hard_labels <= 1.0:
@@ -289,6 +293,26 @@ def annotate_mechanism_class(
     label[up_ok & (support >= class_threshold)] = "transcription-driven"
     label[up_ok & (support <= -class_threshold)] = "stabilization-driven"
     label[up_ok & (np.abs(support) < class_threshold)] = "ambiguous"
+
+    # Uncertainty gate: relative MAD standardization always produces O(1) z-scores even
+    # when U/S did not change (pure sampling noise). When per-gene residual SE is available,
+    # require |residual| / SE >= uncertainty_z_threshold before assigning a hard label.
+    n_demoted_by_uncertainty = 0
+    if (
+        uncertainty_z_threshold is not None
+        and uncertainty_z_threshold > 0
+        and se_col is not None
+        and se_col in df.columns
+    ):
+        se = pd.to_numeric(df[se_col], errors="coerce").to_numpy(float)
+        se_valid = np.isfinite(se) & (se > 0) & np.isfinite(resid)
+        z_unc = np.full(len(df), np.nan, dtype=float)
+        z_unc[se_valid] = np.abs(resid[se_valid]) / se[se_valid]
+        hard_mask = (label == "transcription-driven") | (label == "stabilization-driven")
+        demote = hard_mask & se_valid & (z_unc < uncertainty_z_threshold)
+        n_demoted_by_uncertainty = int(demote.sum())
+        if n_demoted_by_uncertainty > 0:
+            label[demote] = "ambiguous"
 
     # Low reliability: do not assign transcription- or stabilization-driven labels.
     n_hard_suppressed = 0
@@ -360,6 +384,8 @@ def annotate_mechanism_class(
     diagnostics = {
         "residual_col": rc,
         "class_threshold": class_threshold,
+        "uncertainty_z_threshold": uncertainty_z_threshold,
+        "n_demoted_by_uncertainty": n_demoted_by_uncertainty,
         "preset": preset,
         "reliability": reliability,
         "suppress_hard_labels_when_unreliable": bool(suppress_hard_labels_when_unreliable),

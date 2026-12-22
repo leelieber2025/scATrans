@@ -110,7 +110,7 @@ prefer programs for claims, and pass `sample_col` when you have replicates.
 See {doc}`faq`.
 
 :::{note}
-scATrans is **0.10.x (Beta)**. Prefer `import scatrans as scat` and the public
+scATrans is **0.11.x (Beta)**. Prefer `import scatrans as scat` and the public
 names in `scatrans.__all__`, `scat.pl`, and `scat.qc`. Details:
 {doc}`api_stability`.
 :::

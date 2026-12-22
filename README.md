@@ -90,7 +90,7 @@ Next: [Quickstart](https://scatrans.readthedocs.io/en/latest/quickstart.html) ·
 
 ## Status
 
-**0.10.x (Beta).** Import as `import scatrans as scat` and stick to names in
+**0.11.x (Beta).** Import as `import scatrans as scat` and stick to names in
 `scatrans.__all__`, `scat.pl`, and `scat.qc`. Details:
 [API stability](https://scatrans.readthedocs.io/en/latest/api_stability.html).
 
@@ -103,7 +103,7 @@ Please cite the preprint:
 > *bioRxiv* (2026). doi:10.64898/2026.08.03.740741
 
 For the software itself, cite the Zenodo DOI above. Pin the installed
-version in Methods (this tree is `scatrans==0.11.6`). See `CITATION.cff`.
+version in Methods (this tree is `scatrans==0.11.7`). See `CITATION.cff`.
 
 ## License
 

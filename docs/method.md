@@ -14,7 +14,7 @@ mode diagram below). Equation numbers here are local to this documentation
 page; the residual core matches the manuscript Methods (reference-corrected
 excess and Huber gene-structure residualization).
 
-**Primary software path (package 0.10.13):** DE
+**Primary software path (package 0.11.x):** DE
 defines gene-list membership; the residual annotates transcription vs.
 stabilization support; program-level calls (competitive and optional
 induction-matched) are preferred over hard per-gene claims; for **absolute**
@@ -123,7 +123,7 @@ $${\widehat{\rho}}_{R,g} = \frac{{\bar{U}}_{R,g} + \eta\,\rho_{0}}{{\bar{S}}_{R,
 
 $$\Delta_{g} = {\bar{U}}_{T,g} - {\widehat{\rho}}_{R,g}\,{\bar{S}}_{T,g}.$$
 
-Here $\epsilon = 10^{- 8}$ is a numerical constant and $\eta > 0$ is a prior weight (default $\eta = 5$). Eq. 2 is equivalent to adding $\eta$ pseudo-spliced units carrying an expected unspliced abundance $\eta\rho_{0}$: it stabilizes the ratio of low-coverage genes while leaving well-covered genes essentially unchanged, since ${\widehat{\rho}}_{R,g} \rightarrow {\bar{U}}_{R,g}/{\bar{S}}_{R,g}$ when ${\bar{S}}_{R,g} \gg \eta$. A positive $\Delta_{g}$ indicates more unspliced RNA in the target group than expected from its mature-mRNA level under the reference $U/S$ relationship. In the implementation this quantity is also stored under a legacy `velocity_delta_raw` alias, but it is a static, condition-comparative contrast and must not be interpreted as a dynamical RNA-velocity estimate.
+Here $\epsilon = 10^{- 8}$ is a numerical constant and $\eta > 0$ is a prior weight (default $\eta = 5$). Eq. 2 is equivalent to adding $\eta$ pseudo-spliced units carrying an expected unspliced abundance $\eta\rho_{0}$: it stabilizes the ratio of low-coverage genes on the pseudobulk scale where ${\bar{S}}_{R,g} \gg \eta$. On the **cell-level** path, per-cell mean counts are typically much smaller than $\eta = 5$, so additive shrinkage would compress ${\widehat{\rho}}_{R,g}$ toward the global constant $\rho_{0}$; scATrans therefore defaults to hierarchical log-ratio empirical Bayes shrinkage (`gamma_method="empirical_bayes"`) at the cell level and `gamma_method="heuristic_shrink"` for pseudobulk (users can override via `gamma_method=`). A positive $\Delta_{g}$ indicates more unspliced RNA in the target group than expected from its mature-mRNA level under the reference $U/S$ relationship. In the implementation this quantity is also stored under a legacy `velocity_delta_raw` alias, but it is a static, condition-comparative contrast and must not be interpreted as a dynamical RNA-velocity estimate.
 
 ### Step 2: Robust gene-structure bias correction
 
@@ -141,12 +141,13 @@ Pseudobulk counts are modeled with PyDESeq2 (negative-binomial GLM, Wald test, B
 
 Condition labels are permuted $B$ times while preserving the target and reference group sizes. The **shuffle unit** depends on the DE backend:
 
-- Non-MixedLM (scanpy, Memento, and the pseudobulk path): labels are permuted at the **cell** level. When `use_pseudobulk=True`, cells are then re-aggregated under the shuffled labels.
+- Pseudobulk (`use_pseudobulk=True`): cells are aggregated by biological sample *before* permutation, so condition labels are permuted at the **sample** level (rows of the pseudobulk matrix).
+- Cell-level scanpy / Memento: labels are permuted at the **cell** level.
 - MixedLM: labels are permuted at the random-effect cluster / sample level (or within subject when `paired_replicates=True`).
 
 Unspliced and spliced layers stay fixed. The residual pipeline — reference ratio, excess, and Huber correction — is **recomputed** from the shuffled reference group on each replicate. Under `gamma_method="empirical_bayes"` the prior hyperparameters stay at their observed-data values.
 
-This is a **conditional** permutation (layers fixed). Cell-level shuffles do not correct pseudoreplication. Treat residual FDR as exploratory unless the MixedLM (or another sample-level) null matches the design. With $B_{eff} \leq B$ successful permutations, the one-sided empirical p-values and their BH-adjusted counterparts are
+This is a **conditional** permutation (layers fixed). Cell-level shuffles do not correct pseudoreplication; prefer pseudobulk (`use_pseudobulk=True`) or MixedLM sample-level nulls when biological replicates are available. With $B_{eff} \leq B$ successful permutations, the one-sided empirical p-values and their BH-adjusted counterparts are
 
 $$p_{g}^{perm,R} = \frac{1 + \sum_{b = 1}^{B_{eff}}\mathbf{1}\left( R_{g}^{(b)} \geq R_{g}^{obs} \right)}{B_{eff} + 1},\quad\quad\{ q_{h}^{perm,R}\}_{h \in \mathcal{G}_{valid}} = BH\left( \{ p_{h}^{perm,R}\}_{h \in \mathcal{G}_{valid}} \right).$$
 
@@ -156,7 +157,7 @@ The $+ 1$ correction keeps the p-values strictly positive and valid. The residua
 
 Matches the manuscript Methods subsection *Permutation-calibrated program
 placement* and the package function
-{func}`~scatrans.program_mechanism_permutation_calibrated` (0.10.13).
+{func}`~scatrans.program_mechanism_permutation_calibrated`.
 
 Competitive {func}`~scatrans.program_mechanism` and induction-matched
 {func}`~scatrans.program_mechanism_induction_matched` are **relative**: they
@@ -165,11 +166,19 @@ zero — `transcription_support` is standardized genome-wide, while any gene set
 has its own length / intron / expression composition.
 
 **Construction.** Let $m$ be the mean `transcription_support` of the program’s
-members. Condition labels in `obs[groupby]` are permuted across cells
-(optionally **within** `block_col` strata such as donor/batch so that
-condition-by-block imbalance is preserved in the null). Each replicate is
-pushed through the **identical** chain as the observation: same frozen DE
-table, residual estimator, gene-structure bias correction, robust-z, and gene
+members. When `sample_col` identifies biological replicates nested within
+condition, condition labels are permuted at the **sample** level (with
+`permute_unit="auto"` or `"sample"`), preventing false positives from
+inter-sample variation; note that with small sample counts the discrete
+permutation space is limited (for example, 3 samples per group yields only
+$\binom{6}{3} = 20$ distinct assignments, imposing a comparatively high
+p-value lower bound). When no `sample_col` is given (or for paired designs
+where each donor spans both conditions), labels in `obs[groupby]` are permuted
+across cells (optionally **within** a crossed `block_col` stratum such as batch
+or paired donor; passing a `block_col` nested inside `groupby` raises
+`ValueError`). Each replicate is pushed through the **identical** residual
+chain as the observation — same frozen DE table (internal DE is skipped),
+residual estimator, gene-structure bias correction, robust-z, and gene
 universe — yielding replicate means $m_b^\*$. Membership is taken from the
 observed run and never recomputed (a precomputed `de=` is required; otherwise
 the null absorbs DE-selection noise). Then
@@ -237,12 +246,12 @@ Figure S1.
 :width: 88%
 :align: center
 
-**Analysis routes in scATrans (Modes A–C).** Modes differ in the observational unit and the DE backend; the reference-corrected excess and Huber bias correction are shared. Residual permutation shuffle unit is backend-dependent (Step 4): cell-level for scanpy / Memento / pseudobulk re-aggregation; sample / RE-cluster for MixedLM.
+**Analysis routes in scATrans (Modes A–C).** Modes differ in the observational unit and the DE backend; the reference-corrected excess and Huber bias correction are shared. Residual permutation shuffle unit is backend-dependent (Step 4): sample-level for pseudobulk and MixedLM; cell-level for scanpy / Memento.
 ```
 
 #### Mode A — Pseudobulk (main text; recommended)
 
-Observational unit $i$ = biological sample. Cells are aggregated per `sample_col`, layers are size-factor normalized, and DE is estimated with PyDESeq2. Equations: **2, 3, 4, 5** as in the main text. Residual permutation still shuffles **cell** labels and then re-aggregates; it is not a sample-level permutation. For a sample-level residual null use MixedLM (`use_mixed_model=True`).
+Observational unit $i$ = biological sample. Cells are aggregated per `sample_col`, layers are size-factor normalized, and DE is estimated with PyDESeq2. Equations: **2, 3, 4, 5** as in the main text. Residual permutation shuffles **sample** labels directly on the aggregated pseudobulk observations (so the permutation unit matches the biological replicate).
 
 #### Mode B — Cell-level
 

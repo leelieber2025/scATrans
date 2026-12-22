@@ -2,7 +2,7 @@
 
 What is safe to import in scripts and papers versus what may move before 1.0.
 
-scATrans is **0.10.x (Beta)**. Until 1.0, minor releases may refine behavior
+scATrans is **0.11.x (Beta)**. Until 1.0, minor releases may refine behavior
 (with deprecation warnings where practical). After 1.0, breaking changes need a
 major version bump.
 
@@ -165,7 +165,7 @@ changes that affect scientific interpretation should be called out in
 
 1. Depend on `scatrans.__all__` / documented functions, not internal modules.
 2. Pin a minor version range in papers and production. This tree is
-   ``scatrans==0.11.6`` (or ``scatrans>=0.11.0,<0.12`` if you accept later
+   ``scatrans==0.11.7`` (or ``scatrans>=0.11.0,<0.12`` if you accept later
    0.11.x patches).
 3. Record `scatrans.__version__` (and backend versions such as PyDESeq2) in
    Methods / session logs.

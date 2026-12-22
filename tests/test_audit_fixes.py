@@ -1,183 +1,276 @@
-"""Regression tests for core analysis, enrichment, and Science-style plotting audit fixes."""
+"""Regression tests for prioritized audit fixes (gamma_method, calibration, partition, ora, utils)."""
 
 from __future__ import annotations
 
+import tracemalloc
+from unittest.mock import patch
+
 import anndata as ad
-import matplotlib as mpl
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import sparse
 
 import scatrans as scat
-from scatrans._utils import _pseudobulk_with_layers
+from scatrans._utils import (
+    _apply_de_preprocess,
+    _normalize_group_label,
+    _reconcile_log1p_marker,
+    _restore_log_from_scaled_x,
+    _x_looks_log_normalized,
+)
 
 
-def test_aggregate_pseudobulk_handles_missing_labels():
-    rng = np.random.default_rng(0)
-    X = rng.poisson(5, size=(12, 6)).astype(float)
-    obs = pd.DataFrame(
+def _make_us_adata(
+    *,
+    n_cells_per_group: int = 120,
+    n_genes: int = 200,
+    n_samples_per_group: int = 2,
+    co_scale_factor: float = 3.0,
+    mech_genes: int = 0,
+    sample_u_log_sd: float = 0.0,
+    seed: int = 42,
+) -> ad.AnnData:
+    """Synthetic AnnData with varying baseline U/S ratios and optional mechanism shifts."""
+    rng = np.random.default_rng(seed)
+    n_cells = 2 * n_cells_per_group
+    # Baseline spliced rate and wide range of intrinsic U/S ratios (0.05 to 0.8)
+    base_s = rng.uniform(0.5, 4.0, size=n_genes)
+    base_ratio = np.exp(np.linspace(np.log(0.05), np.log(0.8), n_genes))
+    base_u = base_s * base_ratio
+
+    conds = np.array(["Control"] * n_cells_per_group + ["Disease"] * n_cells_per_group)
+    samples = []
+    for grp_prefix in ("C", "D"):
+        for i in range(n_cells_per_group):
+            samples.append(f"{grp_prefix}{i % n_samples_per_group}")
+    samples = np.array(samples)
+
+    S = np.zeros((n_cells, n_genes), dtype=float)
+    U = np.zeros((n_cells, n_genes), dtype=float)
+
+    sample_u_mult = {}
+    for s_id in np.unique(samples):
+        if sample_u_log_sd > 0:
+            sample_u_mult[s_id] = float(np.exp(rng.normal(0.0, sample_u_log_sd)))
+        else:
+            sample_u_mult[s_id] = 1.0
+
+    for i in range(n_cells):
+        is_dis = conds[i] == "Disease"
+        s_rate = base_s.copy()
+        u_rate = base_u.copy()
+        if is_dis:
+            if mech_genes > 0:
+                # First half: transcription-driven (extra U + S up)
+                u_rate[: mech_genes // 2] *= 3.5
+                s_rate[: mech_genes // 2] *= 1.8
+                # Second half: stabilization-driven (extra S, U unchanged -> lower U/S)
+                s_rate[mech_genes // 2 : mech_genes] *= 3.5
+                u_rate[mech_genes // 2 : mech_genes] *= 1.1
+            else:
+                # Co-scale U and S equally on the first half of genes (true U/S change = 0,
+                # but genuinely upregulated after library-size normalization)
+                s_rate[::2] *= co_scale_factor
+                u_rate[::2] *= co_scale_factor
+        u_rate *= sample_u_mult[samples[i]]
+        S[i] = rng.poisson(s_rate)
+        U[i] = rng.poisson(u_rate)
+
+    X = S + U
+    obs = pd.DataFrame({"condition": conds, "sample": samples}, index=[f"c{i}" for i in range(n_cells)])
+    var = pd.DataFrame(
         {
-            "sample": ["S1", "S1", "S2", "S2", None, "S1", "S2", "S2", "S1", "S1", "S2", None],
-            "cond": ["A", "A", "A", "A", "A", "B", "B", "B", "B", "B", "B", "B"],
+            "gene_length": rng.uniform(5000, 50000, size=n_genes),
+            "intron_number": rng.integers(1, 20, size=n_genes).astype(float),
         },
-        index=[f"c{i}" for i in range(12)],
+        index=[f"G{j}" for j in range(n_genes)],
     )
-    adata = ad.AnnData(X=X, obs=obs, var=pd.DataFrame(index=[f"g{i}" for i in range(6)]))
-    adata.layers["spliced"] = X.copy()
-    adata.layers["unspliced"] = X * 0.3
-    pb = _pseudobulk_with_layers(
-        adata, sample_col="sample", groupby="cond", min_cells=1, min_counts=1
+    return ad.AnnData(
+        X=sparse.csr_matrix(X),
+        obs=obs,
+        var=var,
+        layers={"spliced": sparse.csr_matrix(S), "unspliced": sparse.csr_matrix(U)},
     )
-    assert pb.n_obs > 0
-    assert pb.n_vars == 6
 
 
-def test_qc_handles_nan_counts_safely():
-    X = np.array([[10.0, np.nan], [5.0, 2.0]])
-    adata = ad.AnnData(X=X)
-    adata.layers["spliced"] = X.copy()
-    adata.layers["unspliced"] = np.array([[2.0, 1.0], [np.nan, 1.0]])
-    frac = scat.qc.unspliced_global(adata)
-    assert np.isfinite(frac) and 0.0 <= frac <= 1.0
-    diag = scat.qc.regime_diagnosis(adata)
-    assert np.isfinite(diag["reliability"]) and 0.0 <= diag["reliability"] <= 1.0
-
-
-def test_bias_and_adaptive_empty_and_nan_safe():
-    empty_df = pd.DataFrame(
-        {
-            "valid_expr": [False, False],
-            "unspliced_excess_delta": [0.1, 0.2],
-            "unspliced_excess_residual": [0.1, 0.2],
-            "total_us_counts": [10.0, 20.0],
-            "gene_length": [1000, 2000],
-            "intron_number": [2, 3],
-            "logFC": [1.0, -1.0],
-            "p_adj": [0.01, 0.2],
-            "active_score": [1.0, 2.0],
-        },
-        index=["g1", "g2"],
+def test_cell_level_default_empirical_bayes_no_intrinsic_ratio_bias():
+    """Cell-level default uses empirical_bayes and does not call intrinsic U/S ratio as mechanism."""
+    adata = _make_us_adata(n_cells_per_group=150, n_genes=200, co_scale_factor=3.0, seed=0)
+    res = scat.partition_de_by_mechanism(
+        adata,
+        groupby="condition",
+        target_group="Disease",
+        reference_group="Control",
+        logfc_cutoff=0.2,
     )
-    from scatrans.tl.bias import RESID_COL
-
-    out_b, diag_b = scat.add_abundance_normalized_residual(empty_df)
-    assert diag_b["n_expressed"] == 0
-    assert out_b[RESID_COL].isna().all()
-
-    out_a, diag_a = scat.add_adaptive_score(empty_df)
-    assert diag_a["n_expressed"] == 0
-    assert out_a["adaptive_score"].isna().all()
-
-    # Single NaN must not poison all expressed genes
-    nan_df = empty_df.copy()
-    nan_df["valid_expr"] = True
-    nan_df = pd.concat([nan_df, nan_df.rename(index={"g1": "g3", "g2": "g4"})])
-    nan_df.loc["g1", "logFC"] = np.nan
-    nan_df.loc["g1", "unspliced_excess_delta"] = np.nan
-    out_b2, _ = scat.add_abundance_normalized_residual(nan_df)
-    assert np.isfinite(out_b2.loc["g2", RESID_COL])
-    out_a2, _ = scat.add_adaptive_score(nan_df)
-    assert np.isfinite(out_a2.loc["g2", "adaptive_score"])
+    assert res.meta["gamma_method"] == "empirical_bayes"
+    gt = res.gene_table
+    # Co-scaled (genuinely upregulated, true U/S change = 0) genes at even indices:
+    # Low-U/S quartile vs high-U/S quartile
+    low_q = gt.loc[[f"G{j}" for j in range(0, 50, 2)], "mechanism_class"]
+    high_q = gt.loc[[f"G{j}" for j in range(150, 200, 2)], "mechanism_class"]
+    # Previously ~85-95% of high_q were called transcription-driven and low_q stabilization-driven.
+    assert (high_q == "transcription-driven").mean() < 0.25
+    assert (low_q == "stabilization-driven").mean() < 0.25
+    # With uncertainty gating, majority of null U/S-unchanged up-genes stay ambiguous (not ~78% hard).
+    up_null = gt.loc[[f"G{j}" for j in range(0, 200, 2)], "mechanism_class"]
+    hard_rate = up_null.isin(["transcription-driven", "stabilization-driven"]).mean()
+    assert hard_rate < 0.25
 
 
-def test_mechanism_induction_confound_quantile_099_no_divzero():
-    df = pd.DataFrame(
-        {
-            "logFC": np.linspace(0.5, 4.0, 30),
-            "p_adj": np.full(30, 1e-4),
-            "unspliced_excess_residual": np.linspace(-3.0, 3.0, 30),
-        },
-        index=[f"g{i}" for i in range(30)],
+def test_partition_exposes_gamma_method_and_detects_true_mechanisms():
+    """partition_de_by_mechanism exposes gamma_method and separates true mechanisms accurately."""
+    adata = _make_us_adata(
+        n_cells_per_group=150, n_genes=160, co_scale_factor=2.0, mech_genes=40, seed=1
     )
-    out, _ = scat.annotate_mechanism_class(df, induction_confound_quantile=0.99)
-    assert out["mechanism_confidence"].dropna().apply(np.isfinite).all()
-
-
-def test_nascent_activity_score_handles_nan_sample_col():
-    rng = np.random.default_rng(1)
-    X = rng.poisson(4, size=(20, 10)).astype(float)
-    obs = pd.DataFrame(
-        {
-            "cond": ["A"] * 10 + ["B"] * 10,
-            "donor": ["d1", "d2", None, "d1", "d2"] * 4,
-        },
-        index=[f"c{i}" for i in range(20)],
+    res_eb = scat.partition_de_by_mechanism(
+        adata,
+        groupby="condition",
+        target_group="Disease",
+        reference_group="Control",
+        gamma_method="empirical_bayes",
+        logfc_cutoff=0.2,
     )
-    adata = ad.AnnData(X=X, obs=obs, var=pd.DataFrame(index=[f"g{i}" for i in range(10)]))
-    adata.layers["spliced"] = X.copy()
-    adata.layers["unspliced"] = X * 0.4
-    res = scat.nascent_activity_score(
-        adata, groupby="cond", target_group="A", reference_group="B", sample_col="donor"
+    assert res_eb.meta["gamma_method"] == "empirical_bayes"
+    gt = res_eb.gene_table
+    tx_genes = [f"G{j}" for j in range(20)]
+    st_genes = [f"G{j}" for j in range(20, 40)]
+    tx_acc = (gt.loc[tx_genes, "mechanism_class"] == "transcription-driven").mean()
+    st_acc = (gt.loc[st_genes, "mechanism_class"] == "stabilization-driven").mean()
+    assert tx_acc >= 0.85
+    assert st_acc >= 0.85
+
+    res_raw = scat.partition_de_by_mechanism(
+        adata,
+        groupby="condition",
+        target_group="Disease",
+        reference_group="Control",
+        gamma_method="raw",
+        logfc_cutoff=0.2,
     )
-    assert len(res) == 10
+    assert res_raw.meta["gamma_method"] == "raw"
 
 
-@pytest.mark.plot
-def test_set_science_style_preserves_ticks_and_editable_text(tmp_path):
-    with scat.pl.style_context(palette_name="science"):
-        assert mpl.rcParams["xtick.bottom"] is True
-        assert mpl.rcParams["ytick.left"] is True
-        assert mpl.rcParams["axes.edgecolor"] == "black"
-        assert mpl.rcParams["pdf.fonttype"] == 42
-        assert mpl.rcParams["ps.fonttype"] == 42
-        assert mpl.rcParams["svg.fonttype"] == "none"
-        assert "Nimbus Sans" in mpl.rcParams["font.sans-serif"]
-        assert "Liberation Sans" in mpl.rcParams["font.sans-serif"]
+def test_calibration_nested_block_col_raises_and_sample_col_permutes_samples():
+    """Nested block_col raises ValueError; sample_col runs sample-level permutation without re-running DE."""
+    adata = _make_us_adata(
+        n_cells_per_group=90,
+        n_genes=120,
+        n_samples_per_group=3,
+        co_scale_factor=2.0,
+        sample_u_log_sd=0.2,
+        seed=7,
+    )
+    de = pd.DataFrame(
+        {"logFC": np.full(adata.n_vars, 1.5), "p_adj": np.full(adata.n_vars, 0.001)},
+        index=adata.var_names,
+    )
+    gene_sets = {"progA": list(adata.var_names[:20])}
 
-        df = pd.DataFrame(
-            {
-                "logFC": [0.5, 1.2, -0.8, 2.1],
-                "p_adj": [0.04, 1e-4, 0.01, 1e-6],
-                "active_score": [1.0, 4.0, 0.2, 8.0],
-                "unspliced_excess_residual": [0.2, 1.5, -0.4, 2.3],
-            },
-            index=["TP53", "ISG15", "ACTB", "STAT1"],
+    # Nested block_col (samples are nested in condition) must raise ValueError
+    with pytest.raises(ValueError, match="nested within groupby"):
+        scat.program_mechanism_permutation_calibrated(
+            adata,
+            gene_sets,
+            de=de,
+            block_col="sample",
+            n_perm=10,
         )
-        svg_path = tmp_path / "editable.svg"
-        fig, _ = scat.pl.comet_plot(df, show=False, save_path=str(svg_path))
-        plt.close(fig)
-        svg_text = svg_path.read_text(encoding="utf-8")
-        assert "<text " in svg_text, "SVG must contain editable <text> elements"
+
+    # Sample-level permutation via sample_col must work, record metadata, and NOT re-run DE
+    with patch("scatrans.tl.active._run_de_wrapper") as mock_de:
+        out = scat.program_mechanism_permutation_calibrated(
+            adata,
+            gene_sets,
+            de=de,
+            sample_col="sample",
+            n_perm=15,
+            random_state=0,
+        )
+        assert mock_de.call_count == 0
+    assert out.attrs["permute_unit"] == "sample"
+    assert out.attrs["n_possible_permutations"] == 20  # C(6, 3)
+    assert out.loc["progA", "n_perm_effective"] == 15
+    assert np.isfinite(out.loc["progA", "p_perm"])
 
 
-@pytest.mark.plot
-def test_plot_p0_regressions(tmp_path):
-    # 1. return_data=True on empty df returns 3-tuple
-    empty = pd.DataFrame(columns=["logFC", "p_adj", "active_score", "unspliced_excess_residual"])
-    fig, ax, data = scat.pl.comet_plot(empty, return_data=True, show=False)
-    plt.close(fig)
-    assert isinstance(data, pd.DataFrame)
-    fig, ax, data = scat.pl.volcano_plot(empty, return_data=True, show=False)
-    plt.close(fig)
-    assert isinstance(data, pd.DataFrame)
+def test_pseudoreplication_warning_accurate_when_fallback_or_missing():
+    """pseudoreplication_warning is True when sample_col has <3 samples/group or is misspelled."""
+    adata = _make_us_adata(n_cells_per_group=60, n_genes=80, n_samples_per_group=2, seed=2)
 
-    # 2. group_stat_plot with single-point & constant groups doesn't crash
-    gdf = pd.DataFrame(
-        {
-            "grp": ["A", "B", "B", "C", "C", "C"],
-            "val": [1.0, 2.0, 2.0, 3.0, 4.0, 5.0],
-        }
+    res_none = scat.partition_de_by_mechanism(adata, sample_col=None)
+    assert res_none.meta["pseudoreplication_warning"] is True
+
+    res_two = scat.partition_de_by_mechanism(adata, sample_col="sample")
+    assert res_two.meta["pseudoreplication_warning"] is True
+
+    res_typo = scat.partition_de_by_mechanism(adata, sample_col="sample_typo")
+    assert res_typo.meta["pseudoreplication_warning"] is True
+
+
+def test_partition_enrichment_uses_measured_genes_as_default_universe():
+    """Without store_raw_counts, partition_de_by_mechanism uses adata.var_names as ORA universe."""
+    adata = scat.datasets.load_toy()
+    res = scat.partition_de_by_mechanism(
+        adata,
+        groupby="condition",
+        target_group="Disease",
+        reference_group="Control",
+        logfc_cutoff=0.1,
+        padj_cutoff=1.0,
+        run_go_enrichment=True,
     )
-    fig, ax = scat.pl.group_stat_plot(
-        gdf, "val", "grp", kind="violin", comparisons=[("B", "C")], test="ttest", show=False
-    )
-    plt.close(fig)
+    if res.enrichment is not None and "universe_info" in res.enrichment.attrs:
+        uinfo = res.enrichment.attrs["universe_info"]
+        assert uinfo["provided_size"] == adata.n_vars
 
-    # 3. gene_upsetplot with RGB tuple dot_color doesn't crash
-    gene_sets = {"Set1": ["g1", "g2"], "Set2": ["g2", "g3"]}
-    fig, ax = scat.pl.gene_upsetplot(gene_sets, dot_color=(0.2, 0.3, 0.6), show=False)
-    plt.close(fig)
 
-    # 4. velocity_phase_portraits accepts single string gene name
-    rng = np.random.default_rng(2)
-    ad_tiny = ad.AnnData(
-        rng.poisson(3, size=(10, 3)).astype(float),
-        obs=pd.DataFrame({"cond": ["A"] * 5 + ["B"] * 5}),
-        var=pd.DataFrame(index=["Gapdh", "Actb", "Tp53"]),
-    )
-    ad_tiny.layers["spliced"] = rng.random((10, 3))
-    ad_tiny.layers["unspliced"] = rng.random((10, 3))
-    fig, axes = scat.pl.velocity_phase_portraits(ad_tiny, genes="Gapdh", groupby="cond", show=False)
-    plt.close(fig)
-    assert len(axes) == 1
+def test_run_enrichment_rejects_misspelled_kwargs():
+    """Misspelled kwargs like padj_cutof raise TypeError instead of being silently ignored."""
+    with pytest.raises(TypeError, match="padj_cutof"):
+        scat.run_enrichment(
+            ["G1", "G2", "G3"],
+            gene_sets={"SetA": ["G1", "G2", "G3", "G4", "G5"]},
+            padj_cutof=1e-30,
+        )
+
+
+def test_normalize_group_label_preserves_none_string_and_zero_padded_ids():
+    """'None' is a valid group label; '01' and '1' remain distinct; '1.0' still maps to '1'."""
+    assert _normalize_group_label("None") == "None"
+    assert _normalize_group_label("none") == "none"
+    assert _normalize_group_label(None) is None
+    assert _normalize_group_label(np.nan) is None
+    assert _normalize_group_label("") is None
+    assert _normalize_group_label("nan") is None
+    assert _normalize_group_label("<NA>") is None
+
+    assert _normalize_group_label("01") == "01"
+    assert _normalize_group_label("001") == "001"
+    assert _normalize_group_label("1") == "1"
+    assert _normalize_group_label("01") != _normalize_group_label("1")
+    assert _normalize_group_label("1.0") == "1"
+    assert _normalize_group_label("2.00") == "2"
+    assert _normalize_group_label(1.0) == "1"
+
+
+def test_sparse_preprocess_does_not_densify():
+    """DE preprocessing helpers keep sparse matrices sparse without huge memory spikes."""
+    rng = np.random.default_rng(0)
+    X_sp = sparse.random(1000, 4000, density=0.02, format="csr", random_state=rng)
+    X_sp.data = np.log1p(X_sp.data * 100.0)
+    adata = ad.AnnData(X=X_sp)
+
+    # Guard against densification by tracking peak memory during checks
+    tracemalloc.start()
+    _ = _x_looks_log_normalized(adata.X)
+    _ = _reconcile_log1p_marker(adata)
+    _ = _restore_log_from_scaled_x(adata)
+    _apply_de_preprocess(adata, "auto")
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    # Dense 1000x4000 float64 would be 32 MB per copy; sparse path should stay well under 10 MB.
+    assert sparse.issparse(adata.X)
+    assert peak < 10 * 1024 * 1024

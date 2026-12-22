@@ -326,11 +326,13 @@ def partition_de_by_mechanism(
     de_kwargs: Mapping[str, Any] | None = None,
     sample_col: str | None = None,
     organism: str = "mouse",
+    gamma_method: str | None = None,
     padj_cutoff: float = 0.05,
     logfc_cutoff: float = PARTITION_LOGFC_CUTOFF,
     logfc_direction: str = "up",
     add_nascent_score: bool = False,
     class_threshold: float | None = None,
+    uncertainty_z_threshold: float | None = 1.96,
     mechanism_preset: str | None = None,
     flag_induction_confound: bool = True,
     induction_confound_penalty: str = "graded",
@@ -469,7 +471,9 @@ def partition_de_by_mechanism(
         reference_group=reference_group,
         sample_col=sample_col,
         organism=organism,
+        gamma_method=gamma_method,
         show_plot=show_plot,
+        _skip_de=isinstance(de, pd.DataFrame),
     )
 
     # Reliability diagnostic. If it raises, use reliability=0.5 rather than 1.0.
@@ -534,6 +538,7 @@ def partition_de_by_mechanism(
     _, mech_diag = annotate_mechanism_class(
         all_results,
         class_threshold=class_threshold,
+        uncertainty_z_threshold=uncertainty_z_threshold,
         preset=mechanism_preset,
         reliability=reliability,
         suppress_hard_labels_when_unreliable=suppress_hard_labels_when_unreliable,
@@ -607,21 +612,71 @@ def partition_de_by_mechanism(
     if run_go_enrichment and len(selected) > 0:
         from ..enrich import run_enrichment
 
+        # Prefer preserved full pre-HVG gene list if store_raw_counts was called;
+        # otherwise fall back to the measured genes on adata_res (not all GO genes).
+        sc_meta = adata_res.uns.get("scatrans") if isinstance(adata_res.uns, Mapping) else None
+        has_stored_bg = False
+        if isinstance(sc_meta, Mapping):
+            for _bg_key in ("raw_gene_list_full", "raw_gene_list"):
+                _val = sc_meta.get(_bg_key)
+                if _val is not None and len(_val) > 0:
+                    has_stored_bg = True
+                    break
+        ora_universe = None if has_stored_bg else adata_res.var_names.tolist()
+
         enrichment = run_enrichment(
             selected.index.tolist(),
             gene_sets=go_gene_sets,
+            universe=ora_universe,
             organism=organism,
             adata=adata_res,
-            pval_cutoff=0.05,
+            padj_cutoff=0.05,
         )
+
+    # Determine whether DE actually ran cell-level (subject to pseudoreplication):
+    # - builtin DE: cell-level whenever active_score_simple did not use pseudobulk/mixed model
+    #   (e.g. sample_col is None, missing from obs, or < 3 samples per group).
+    # - str/dict DE: cell-level unless use_pseudobulk or use_mixed_model was enabled.
+    # - external DataFrame/callable: warn when sample_col is absent or invalid.
+    scat_uns = adata_res.uns.get("scatrans") if isinstance(adata_res.uns, Mapping) else {}
+    if not isinstance(scat_uns, Mapping):
+        scat_uns = {}
+    used_pb_or_mixed = bool(
+        scat_uns.get("use_pseudobulk", False) or scat_uns.get("use_mixed_model", False)
+    )
+    if de_source == "builtin":
+        pseudoreplication_warning = not used_pb_or_mixed
+        if pseudoreplication_warning and sample_col is not None and sample_col in getattr(adata, "obs", {}):
+            logger.warning(
+                "partition_de_by_mechanism: sample_col=%r did not meet the pseudobulk "
+                "replicate threshold (>=3 samples per group) — DE fell back to cell-level "
+                "Wilcoxon and is subject to pseudoreplication.",
+                sample_col,
+            )
+    elif de_source.startswith("differential_expression("):
+        _dkw = de_diag.get("de_kwargs") or {}
+        pseudoreplication_warning = not bool(
+            _dkw.get("use_pseudobulk", False) or _dkw.get("use_mixed_model", False)
+        )
+    else:
+        pseudoreplication_warning = (
+            sample_col is None or sample_col not in getattr(adata, "obs", {}) or not used_pb_or_mixed
+        )
+
+    resolved_gamma_method = (
+        (scat_uns.get("diagnostics") or {}).get("velocity", {}).get("gamma_method")
+        if isinstance(scat_uns.get("diagnostics"), Mapping)
+        else gamma_method
+    )
 
     meta = {
         "scatrans_version": VERSION,
         "organism": organism,
+        "gamma_method": resolved_gamma_method,
         "de_source": de_source,
         "de": de_diag,
         "sample_col": sample_col,
-        "pseudoreplication_warning": sample_col is None,
+        "pseudoreplication_warning": pseudoreplication_warning,
         "select": {
             "padj_cutoff": padj_cutoff,
             "logfc_cutoff": logfc_cutoff,

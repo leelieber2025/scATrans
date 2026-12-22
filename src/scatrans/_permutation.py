@@ -39,9 +39,11 @@ def _shuffle_condition_labels(
 ) -> tuple[np.ndarray, np.ndarray | None] | None:
     """Draw one label permutation under the exchangeability of the DE backend.
 
-    **Non-MixedLM** (scanpy / Memento / pseudobulk re-aggregation): permute
-    condition labels at the **cell** level. Pseudobulk nulls re-aggregate under
-    the new labels; cell-level i.i.d. exchangeability is the usual null.
+    **Non-MixedLM** (scanpy / Memento / pseudobulk): permute condition labels
+    across rows of ``adata``. For cell-level paths (scanpy / Memento) rows are
+    cells; for pseudobulk (``use_pseudobulk=True``) ``adata`` is already
+    aggregated per biological sample, so permuting rows permutes **sample**
+    labels.
 
     **MixedLM + unpaired** (``paired_replicates=False``): permute conditions at
     the **random-effect cluster** level — the same units

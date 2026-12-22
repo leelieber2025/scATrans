@@ -182,6 +182,10 @@ def run_enrichment(
         emit a :class:`UserWarning` that ORA on mechanism-class partitions is
         induction-confounded. Set True to silence (you accept the caveat).
     """
+    if kwargs:
+        bad = ", ".join(repr(k) for k in sorted(kwargs))
+        raise TypeError(f"run_enrichment() got unexpected keyword argument(s): {bad}")
+
     # Normalize organism early for consistency (attrs, resolver, etc.)
     organism_norm = str(organism).lower()
 

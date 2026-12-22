@@ -6,6 +6,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.7] - 2026-12-21
+
+### Fixed
+
+- **Cell-level reference gamma & uncertainty-gated mechanism labels**:
+  - `active_score` now defaults to `gamma_method="empirical_bayes"` on the cell-level
+    path (while keeping `gamma_method="heuristic_shrink"` for pseudobulk), preventing
+    additive `prior_weight=5` from compressing per-cell reference $\gamma$ toward a
+    global constant and turning intrinsic U/S ratios into false mechanism calls.
+  - Exposed `gamma_method` on `partition_de_by_mechanism` and `active_score_simple`
+    (recorded in `result.meta["gamma_method"]`).
+  - Added sparse-safe delta-method standard error estimation (`unspliced_excess_se`)
+    and `uncertainty_z_threshold` (default `1.96`) in `annotate_mechanism_class` /
+    `partition_de_by_mechanism` so genes whose residual is within sampling noise
+    stay `ambiguous` rather than receiving hard labels from relative MAD scaling alone.
+- **Sample-level permutation calibration & `block_col` validation**:
+  - `program_mechanism_permutation_calibrated` now accepts `sample_col` and
+    `permute_unit` (`"auto"`, `"sample"`, `"cell"`), permuting condition labels at the
+    sample level when biological replicates are nested within condition, warning on
+    small permutation spaces (e.g., 3 vs 3 samples = 20 combinations), and skipping
+    redundant internal DE recomputation when a frozen `de=` DataFrame is supplied.
+  - Passing a `block_col` nested within `groupby` now raises `ValueError` instead of
+    silently returning `p=1, null_sd=0`.
+- **Pseudoreplication warning & ORA default universe**:
+  - `partition_de_by_mechanism` now sets `meta["pseudoreplication_warning"] = True`
+    whenever DE actually runs cell-level (including `<3` samples per group or a
+    misspelled `sample_col`).
+  - Without `store_raw_counts`, `partition_de_by_mechanism(..., run_go_enrichment=True)`
+    now defaults `universe` to measured genes (`adata.var_names`) rather than all GO
+    genes.
+- **Strict enrichment kwargs, group labels, and sparse memory**:
+  - `run_enrichment` now raises `TypeError` on unexpected keyword arguments.
+  - `_normalize_group_label` now preserves literal `"None"` as a valid group label and
+    keeps zero-padded IDs (`"01"`) distinct from `"1"`.
+  - DE preprocessing helpers (`_x_looks_log_normalized`, `_reconcile_log1p_marker`,
+    `_restore_log_from_scaled_x`, `_apply_de_preprocess`) no longer densify sparse
+    matrices.
+- **Documentation sync**:
+  - Corrected `docs/method.md` and `_permutation.py` to reflect sample-level
+    pseudobulk permutation and updated `0.10.x` references to `0.11.x`.
+
 ## [0.11.6] - 2026-12-19
 
 ### Added

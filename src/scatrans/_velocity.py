@@ -199,13 +199,91 @@ def _gamma_stats(
     return stats
 
 
+def _group_us_second_moments(
+    uns_layer: Any,
+    spl_layer: Any,
+    mask: np.ndarray,
+    U_mean: np.ndarray,
+    S_mean: np.ndarray,
+) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute sample Var(U), Var(S), Cov(U, S) within a group without densifying."""
+    n = int(np.sum(mask))
+    if n <= 1:
+        zeros = np.full_like(U_mean, np.nan, dtype=float)
+        return n, zeros, zeros, zeros
+    U_sub = uns_layer[mask]
+    S_sub = spl_layer[mask]
+    if sparse.issparse(U_sub) and sparse.issparse(S_sub):
+        EU2 = np.asarray(U_sub.multiply(U_sub).mean(axis=0)).ravel().astype(float, copy=False)
+        ES2 = np.asarray(S_sub.multiply(S_sub).mean(axis=0)).ravel().astype(float, copy=False)
+        EUS = np.asarray(U_sub.multiply(S_sub).mean(axis=0)).ravel().astype(float, copy=False)
+    else:
+        U_arr = np.asarray(U_sub.toarray() if sparse.issparse(U_sub) else U_sub, dtype=float)
+        S_arr = np.asarray(S_sub.toarray() if sparse.issparse(S_sub) else S_sub, dtype=float)
+        EU2 = np.mean(U_arr * U_arr, axis=0).ravel()
+        ES2 = np.mean(S_arr * S_arr, axis=0).ravel()
+        EUS = np.mean(U_arr * S_arr, axis=0).ravel()
+    scale = n / (n - 1.0)
+    var_U = np.maximum(0.0, EU2 - U_mean * U_mean) * scale
+    var_S = np.maximum(0.0, ES2 - S_mean * S_mean) * scale
+    cov_US = (EUS - U_mean * S_mean) * scale
+    return n, var_U, var_S, cov_US
+
+
+def _compute_delta_se(
+    uns_layer: Any,
+    spl_layer: Any,
+    t_mask: np.ndarray,
+    r_mask: np.ndarray,
+    U_t: np.ndarray,
+    S_t: np.ndarray,
+    U_r: np.ndarray,
+    S_r: np.ndarray,
+    gamma_ref: np.ndarray,
+    gamma_info: dict[str, Any],
+) -> np.ndarray:
+    """Delta-method standard error of delta_g = U_t - gamma_ref * S_t.
+
+    Combines target-group sampling variance of (U - gamma_ref * S) with
+    reference-group uncertainty in gamma_ref. Sparse-safe (O(nnz)).
+    """
+    n_t, var_Ut, var_St, cov_USt = _group_us_second_moments(uns_layer, spl_layer, t_mask, U_t, S_t)
+    if n_t <= 1:
+        return np.full_like(gamma_ref, np.nan, dtype=float)
+    var_Dt = np.maximum(0.0, var_Ut + (gamma_ref**2) * var_St - 2.0 * gamma_ref * cov_USt) / n_t
+
+    n_r, var_Ur, var_Sr, cov_USr = _group_us_second_moments(uns_layer, spl_layer, r_mask, U_r, S_r)
+    var_ref_term = np.zeros_like(gamma_ref, dtype=float)
+    if n_r > 1:
+        var_Dr = np.maximum(0.0, var_Ur + (gamma_ref**2) * var_Sr - 2.0 * gamma_ref * cov_USr) / n_r
+        # Shrinkage weight scales how sensitive gamma_ref is to reference sample noise.
+        w_g = gamma_info.get("shrinkage_weights")
+        w2 = np.asarray(w_g, dtype=float) ** 2 if w_g is not None else 1.0
+        has_sr = S_r > 0
+        ratio_s = np.zeros_like(gamma_ref, dtype=float)
+        ratio_s[has_sr] = S_t[has_sr] / S_r[has_sr]
+        var_ref_term = w2 * (ratio_s**2) * var_Dr
+        # Fallback to EB posterior variance when S_r == 0.
+        post_sd = gamma_info.get("posterior_log_sd")
+        if post_sd is not None:
+            zero_sr = ~has_sr
+            if np.any(zero_sr):
+                psd = np.asarray(post_sd, dtype=float)
+                var_ref_term[zero_sr] = (gamma_ref[zero_sr] * psd[zero_sr] * S_t[zero_sr]) ** 2
+
+    total_var = var_Dt + var_ref_term
+    se = np.sqrt(np.maximum(total_var, 0.0))
+    se[~np.isfinite(se) | (se <= 0)] = np.nan
+    return se
+
+
 def _compute_velocity_delta(
     uns_layer: Any,
     spl_layer: Any,
     t_mask: np.ndarray,
     r_mask: np.ndarray,
     prior_weight: float = 5.0,
-    gamma_method: str = "heuristic_shrink",
+    gamma_method: str = "empirical_bayes",
     eb_prior: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
     """Groupwise velocity delta (U_t - gamma_ref * S_t) on arbitrary expression layers.
@@ -304,6 +382,9 @@ def _compute_velocity_delta(
         gamma_info["global_ratio_fallback"] = float(global_gamma)
 
     delta_velocity = U_t - (gamma_ref * S_t)
+    gamma_info["delta_se"] = _compute_delta_se(
+        uns_layer, spl_layer, t_mask, r_mask, U_t, S_t, U_r, S_r, gamma_ref, gamma_info
+    )
 
     total_uns = np.asarray(uns_layer.sum(axis=0)).ravel()
     total_spl = np.asarray(spl_layer.sum(axis=0)).ravel()
@@ -321,7 +402,7 @@ def _compute_moments_velocity_delta(
     t_mask: np.ndarray,
     r_mask: np.ndarray,
     prior_weight: float = 5.0,
-    gamma_method: str = "heuristic_shrink",
+    gamma_method: str = "empirical_bayes",
     eb_prior: dict[str, Any] | None = None,
     n_neighbors: int = 30,
     n_pcs: int = 30,

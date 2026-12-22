@@ -186,9 +186,11 @@ def active_score_simple(
     sample_col: str | None = None,
     organism: str = "mouse",
     *,
+    gamma_method: str | None = None,
     show_plot: bool = False,
     copy_input: bool = True,
     pydeseq2_min_counts: int = 10,
+    _skip_de: bool = False,
 ) -> tuple[ad.AnnData, pd.DataFrame, pd.DataFrame]:
     """
     Thin wrapper around :func:`active_score` with a short parameter list.
@@ -233,10 +235,12 @@ def active_score_simple(
         target_group=target_group,
         reference_group=reference_group,
         mode="heuristic",
+        gamma_method=gamma_method,
         use_permutation=False,
         show_plot=show_plot,
         copy_input=False,
         pydeseq2_min_counts=pydeseq2_min_counts,
+        _skip_de=_skip_de,
         **backend,
     )
 

@@ -33,6 +33,7 @@ never zero.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -86,6 +87,58 @@ def _shuffle_within_blocks(
     return out
 
 
+def _validate_blocks_have_variation(
+    norm_labels: np.ndarray,
+    blocks: np.ndarray,
+    eligible: np.ndarray,
+    *,
+    block_col: str,
+    groupby: str,
+    target_group: Any,
+    reference_group: Any,
+) -> None:
+    """Raise ValueError if no block contains more than one contrast condition."""
+    n_active_blocks = 0
+    for b in pd.unique(blocks[eligible]):
+        try:
+            if b is None or bool(pd.isna(b)):
+                continue
+        except (TypeError, ValueError):
+            pass
+        idx = np.flatnonzero((blocks == b) & eligible)
+        if idx.size > 1 and len(pd.unique(norm_labels[idx])) > 1:
+            n_active_blocks += 1
+    if n_active_blocks == 0:
+        raise ValueError(
+            f"block_col={block_col!r} is nested within groupby={groupby!r}: no block "
+            f"contains both {target_group!r} and {reference_group!r}, so within-block "
+            "shuffling would leave all condition labels unchanged (null_sd=0, p=1). "
+            f"For biological replicates nested within condition, pass sample_col={block_col!r} "
+            "for sample-level permutation instead."
+        )
+
+
+def _shuffle_samples_within_blocks(
+    labels: np.ndarray,
+    samples: np.ndarray,
+    sample_order: np.ndarray,
+    sample_labels: np.ndarray,
+    sample_blocks: np.ndarray | None,
+    contrast_mask: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Permute condition labels at the sample level and broadcast back to cells."""
+    perm_sample_labels = _shuffle_within_blocks(sample_labels, sample_blocks, rng)
+    mapping = dict(zip(sample_order, perm_sample_labels))
+    out = np.array(labels, copy=True)
+    contrast_idx = np.flatnonzero(contrast_mask)
+    for i in contrast_idx:
+        s = samples[i]
+        if s in mapping:
+            out[i] = mapping[s]
+    return out
+
+
 def program_mechanism_permutation_calibrated(
     adata: Any,
     gene_sets: Mapping[str, Sequence[str]],
@@ -96,6 +149,8 @@ def program_mechanism_permutation_calibrated(
     reference_group: str = "Control",
     n_perm: int = 200,
     random_state: int = 0,
+    sample_col: str | None = None,
+    permute_unit: str = "auto",
     block_col: str | None = None,
     support_col: str = "transcription_support",
     min_genes: int = 5,
@@ -117,13 +172,28 @@ def program_mechanism_permutation_calibrated(
     groupby, target_group, reference_group
         Condition column and the two groups contrasted.
     n_perm
-        Number of label shuffles. 200 gives a smallest attainable p of 1/201 ≈ 0.005.
+        Number of label shuffles. 200 gives a smallest attainable p of 1/201 ≈ 0.005
+        when the permutation space is large.
     random_state
         Seed for the permutation stream.
+    sample_col
+        Optional ``obs`` column identifying biological replicates / samples. When
+        provided (and ``permute_unit`` is ``"auto"`` or ``"sample"``), condition labels
+        are permuted at the **sample level** when samples are nested within condition,
+        preventing false positives from inter-sample variation. Note that with small
+        sample counts the permutation space is limited (e.g., 3 samples per group has
+        only ``C(6, 3) = 20`` distinct assignments, so the attainable p-value floor is
+        comparatively high). When samples span both conditions (paired donors),
+        ``permute_unit="auto"`` shuffles within each donor instead.
+    permute_unit
+        ``"auto"`` (default), ``"sample"``, or ``"cell"``. Under ``"auto"``, uses
+        sample-level permutation whenever ``sample_col`` is provided and samples are
+        nested in condition; otherwise uses cell-level permutation.
     block_col
-        Optional ``obs`` column (e.g. donor, batch) within which labels are shuffled.
-        Only cells whose condition is ``target_group`` or ``reference_group`` are
-        shuffled; any other ``groupby`` value is left unchanged.
+        Optional ``obs`` column for a **crossed** blocking factor (e.g. batch or paired
+        donor spanning both conditions) within which labels are shuffled. Raises
+        :class:`ValueError` if ``block_col`` is nested within ``groupby`` (no block
+        contains both conditions), because within-block shuffling would be a no-op.
     support_col
         Column holding per-gene transcription support in the partition gene table.
     min_genes
@@ -137,8 +207,8 @@ def program_mechanism_permutation_calibrated(
         the null.
     **partition_kwargs
         Forwarded to :func:`~scatrans.partition_de_by_mechanism` (e.g. ``organism``,
-        ``logfc_cutoff``). Must be identical between observed and null by construction —
-        the same values are used for every replicate.
+        ``logfc_cutoff``, ``gamma_method``). Must be identical between observed and null
+        by construction — the same values are used for every replicate.
 
     Returns
     -------
@@ -150,9 +220,9 @@ def program_mechanism_permutation_calibrated(
 
     Notes
     -----
-    Cost is one residual recomputation per replicate; DE is not re-run, because ``de`` is
-    reused. Runtime therefore scales with ``n_perm`` and the number of cells, not with the
-    DE backend.
+    Cost is one residual recomputation per replicate; internal DE is skipped because
+    ``de`` is precomputed and reused. Runtime therefore scales with ``n_perm`` and the
+    number of cells/samples, not with the DE backend.
     """
     from .partition import partition_de_by_mechanism
 
@@ -161,6 +231,8 @@ def program_mechanism_permutation_calibrated(
             "de must be a precomputed DE DataFrame so that gene-set membership is "
             "frozen across permutations; pass the table used for the observed partition."
         )
+    if permute_unit not in ("auto", "sample", "cell"):
+        raise ValueError("permute_unit must be one of {'auto', 'sample', 'cell'}")
     if groupby not in adata.obs:
         raise KeyError(f"groupby={groupby!r} not in adata.obs")
     # Match active_score / partition label handling (strip, "1.0"↔"1", etc.).
@@ -181,11 +253,125 @@ def program_mechanism_permutation_calibrated(
     # Only the two contrast levels are exchangeable. Other values in groupby
     # (extra conditions, unused cell types) stay fixed.
     contrast_mask = (norm_labels == target_norm) | (norm_labels == reference_norm)
+    if sample_col is not None and sample_col not in adata.obs:
+        raise KeyError(f"sample_col={sample_col!r} not in adata.obs")
+    if permute_unit == "sample" and sample_col is None:
+        raise ValueError("permute_unit='sample' requires sample_col")
     if block_col is not None and block_col not in adata.obs:
         raise KeyError(f"block_col={block_col!r} not in adata.obs")
     blocks = np.asarray(adata.obs[block_col].values) if block_col else None
     if n_perm < 1:
         raise ValueError("n_perm must be >= 1")
+
+    # Resolve permutation unit (sample vs cell) and validate block_col.
+    permute_unit_eff = "cell"
+    effective_block_col = block_col
+    samples: np.ndarray | None = None
+    sample_order: np.ndarray | None = None
+    sample_labels: np.ndarray | None = None
+    sample_blocks: np.ndarray | None = None
+    n_possible_perms: int | None = None
+
+    if sample_col is not None and permute_unit in ("auto", "sample"):
+        samples = np.asarray(adata.obs[sample_col].values)
+        contrast_samples = pd.unique(samples[contrast_mask])
+        valid_samples: list[Any] = []
+        s_raw_labels: list[Any] = []
+        s_norm_labels: list[Any] = []
+        s_blocks_list: list[Any] = []
+        n_paired_samples = 0
+        for s in contrast_samples:
+            try:
+                if s is None or bool(pd.isna(s)):
+                    continue
+            except (TypeError, ValueError):
+                pass
+            smask = (samples == s) & contrast_mask
+            conds = pd.unique(norm_labels[smask])
+            if len(conds) > 1:
+                n_paired_samples += 1
+            else:
+                valid_samples.append(s)
+                s_raw_labels.append(labels[smask][0])
+                s_norm_labels.append(conds[0])
+                if blocks is not None:
+                    s_blocks_list.append(blocks[smask][0])
+
+        if n_paired_samples > 0:
+            if permute_unit == "sample":
+                raise ValueError(
+                    f"sample_col={sample_col!r} has {n_paired_samples} sample(s) spanning "
+                    f"both {target_group!r} and {reference_group!r} (paired design). "
+                    "Use permute_unit='auto' or permute_unit='cell' with block_col=sample_col."
+                )
+            # Paired design under permute_unit="auto": shuffle within each donor/sample.
+            permute_unit_eff = "cell"
+            if blocks is None:
+                blocks = samples
+                effective_block_col = sample_col
+        else:
+            permute_unit_eff = "sample"
+            sample_order = np.asarray(valid_samples, dtype=object)
+            sample_labels = np.asarray(s_raw_labels, dtype=object)
+            sample_norm_arr = np.asarray(s_norm_labels, dtype=object)
+            sample_blocks = (
+                np.asarray(s_blocks_list, dtype=object) if blocks is not None else None
+            )
+            n_s_t = int(np.sum(sample_norm_arr == target_norm))
+            n_s_r = int(np.sum(sample_norm_arr == reference_norm))
+            if n_s_t == 0 or n_s_r == 0:
+                raise ValueError(
+                    f"sample_col={sample_col!r} has no valid samples in one of the groups "
+                    f"(target={n_s_t}, reference={n_s_r})."
+                )
+            if sample_blocks is not None:
+                _validate_blocks_have_variation(
+                    sample_norm_arr,
+                    sample_blocks,
+                    np.ones(len(sample_norm_arr), dtype=bool),
+                    block_col=str(block_col),
+                    groupby=groupby,
+                    target_group=target_group,
+                    reference_group=reference_group,
+                )
+                n_possible_perms = 1
+                for b in pd.unique(sample_blocks):
+                    try:
+                        if b is None or bool(pd.isna(b)):
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                    bmask = sample_blocks == b
+                    nt_b = int(np.sum(sample_norm_arr[bmask] == target_norm))
+                    nr_b = int(np.sum(sample_norm_arr[bmask] == reference_norm))
+                    n_possible_perms *= math.comb(nt_b + nr_b, nt_b)
+            else:
+                n_possible_perms = math.comb(n_s_t + n_s_r, n_s_t)
+
+            if n_possible_perms < 2:
+                raise ValueError(
+                    f"Too few samples to permute across conditions (target={n_s_t}, reference={n_s_r})."
+                )
+            if n_possible_perms < 50:
+                logger.warning(
+                    "Sample-level permutation with %d vs %d samples has only %d distinct "
+                    "condition assignments; the attainable p-value floor is high (min p ≈ %.3f).",
+                    n_s_t,
+                    n_s_r,
+                    n_possible_perms,
+                    1.0 / n_possible_perms,
+                )
+
+    if permute_unit_eff == "cell" and blocks is not None:
+        _validate_blocks_have_variation(
+            norm_labels,
+            blocks,
+            contrast_mask,
+            block_col=str(effective_block_col),
+            groupby=groupby,
+            target_group=target_group,
+            reference_group=reference_group,
+        )
 
     # Explicit contrast args win over any accidental collisions in partition_kwargs.
     kw = {
@@ -195,6 +381,8 @@ def program_mechanism_permutation_calibrated(
         "reference_group": reference_group,
         "de": de,
     }
+    if sample_col is not None:
+        kw["sample_col"] = sample_col
 
     def _run(a: Any):
         res = partition_de_by_mechanism(a, **kw)
@@ -255,7 +443,21 @@ def program_mechanism_permutation_calibrated(
     perm_ad = adata.copy()
     for i in range(n_perm):
         # Preserve original label dtype/representation; only order changes.
-        perm_ad.obs[groupby] = _shuffle_within_blocks(labels, blocks, rng, mask=contrast_mask)
+        if permute_unit_eff == "sample":
+            assert samples is not None and sample_order is not None and sample_labels is not None
+            perm_ad.obs[groupby] = _shuffle_samples_within_blocks(
+                labels,
+                samples,
+                sample_order,
+                sample_labels,
+                sample_blocks,
+                contrast_mask,
+                rng,
+            )
+        else:
+            perm_ad.obs[groupby] = _shuffle_within_blocks(
+                labels, blocks, rng, mask=contrast_mask
+            )
         try:
             _, sup = _run(perm_ad)
         except Exception as exc:  # a degenerate shuffle must not kill the run
@@ -312,5 +514,9 @@ def program_mechanism_permutation_calibrated(
     out = pd.DataFrame(rows).set_index("program")
     out.attrs["n_perm_requested"] = n_perm
     out.attrs["n_perm_failed"] = n_failed
-    out.attrs["block_col"] = block_col
+    out.attrs["block_col"] = effective_block_col
+    out.attrs["sample_col"] = sample_col
+    out.attrs["permute_unit"] = permute_unit_eff
+    if n_possible_perms is not None:
+        out.attrs["n_possible_permutations"] = int(n_possible_perms)
     return out

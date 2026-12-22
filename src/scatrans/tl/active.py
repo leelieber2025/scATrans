@@ -132,15 +132,18 @@ def active_score(
     # Opt-in transparency for per-gene reference gamma (keeps default output clean)
     show_effective_gamma: bool = False,
     # Gamma estimation method for reference group unspliced/spliced ratio.
-    # "heuristic_shrink": classic global-ratio + prior_weight shrinkage (default, prior_weight=5.0)
+    # None / "auto" (default): "empirical_bayes" for cell-level (avoids additive prior_weight=5
+    #   overwhelming per-cell means << 5) and "heuristic_shrink" for pseudobulk.
+    # "heuristic_shrink": classic global-ratio + prior_weight shrinkage (prior_weight=5.0)
     # "robust_median": use median ratio from reference for better stability with small reference groups
-    # "empirical_bayes": robust log-ratio empirical Bayes shrinkage (recommended for small reference).
+    # "empirical_bayes": robust log-ratio empirical Bayes shrinkage (recommended for cell-level & small reference).
     # Note: prior_weight affects empirical_bayes via count_pseudocount (observation precision), so its
     # impact is gentler than on heuristic_shrink/robust_median (direct additive shrinkage).
     # "raw": minimal shrinkage (use observed ratios directly)
-    gamma_method: str = "heuristic_shrink",
+    gamma_method: str | None = None,
     ranking_mode: str = "composite",
     copy_input: bool = True,
+    _skip_de: bool = False,
     **deprecated_kwargs: Any,
 ) -> tuple[ad.AnnData, pd.DataFrame, pd.DataFrame]:
     """
@@ -267,10 +270,17 @@ def active_score(
     if mode not in {"heuristic", "advanced"}:
         raise ValueError("mode must be either 'heuristic' or 'advanced'")
 
-    if gamma_method not in {"heuristic_shrink", "robust_median", "empirical_bayes", "raw"}:
+    if gamma_method not in {
+        None,
+        "auto",
+        "heuristic_shrink",
+        "robust_median",
+        "empirical_bayes",
+        "raw",
+    }:
         raise ValueError(
             "gamma_method must be one of "
-            "{'heuristic_shrink', 'robust_median', 'empirical_bayes' (hierarchical), 'raw'}."
+            "{None, 'auto', 'heuristic_shrink', 'robust_median', 'empirical_bayes', 'raw'}."
         )
 
     if not isinstance(advanced_fallback, bool):
@@ -697,48 +707,72 @@ def active_score(
 
     effective_n_jobs = joblib.cpu_count() if n_jobs == -1 else max(1, n_jobs)
 
-    # ==================== DE ====================
-    logger.info("Performing differential expression analysis...")
-    if use_memento_de:
-        logger.info(
-            "Memento (Cell 2024 method-of-moments) selected as main DE backend. "
-            "capture_rate=%.4f, num_boot=%d. This replaces scanpy rank_genes_groups for the DE leg of active_score.",
-            memento_capture_rate,
-            memento_num_boot,
-        )
+    # Resolve automatic gamma_method once is_pseudobulk is known:
+    # cell-level uses empirical_bayes (prior_weight=5 on per-cell means compresses gamma to a
+    # global constant); pseudobulk keeps heuristic_shrink where summed counts >> prior_weight.
+    if gamma_method is None or gamma_method == "auto":
+        gamma_method = "heuristic_shrink" if is_pseudobulk else "empirical_bayes"
 
-    # Auto-resolve preserved raw counts for count-based DE backends (alignment-checked).
-    resolved_counts = None
-    needs_raw_counts = use_memento_de or (is_pseudobulk and pseudobulk_de_backend == "pydeseq2")
-    if needs_raw_counts:
-        resolved_counts = _resolve_aligned_raw_counts(adata, layer="counts", require_integer=True)
-        if resolved_counts is None and ("counts" in adata.layers or getattr(adata, "raw", None)):
-            logger.warning(
-                "Count-based DE was requested but no safely aligned raw counts were found. "
-                "Call scat.store_raw_counts(adata) before HVG/normalize, or pass counts= explicitly."
+    # ==================== DE ====================
+    n_mixed_failed = 0
+    mixed_failed_rate = 0.0
+    mixedlm_logfc_method = None
+    n_mixed_sign_discordant = 0
+
+    if _skip_de:
+        logger.debug("Skipping internal DE step (_skip_de=True; external DE table supplied).")
+        de_df = pd.DataFrame(
+            {
+                "logFC": np.nan,
+                "p_val": np.nan,
+                "p_adj": np.nan,
+            },
+            index=adata.var_names,
+        )
+    else:
+        logger.info("Performing differential expression analysis...")
+        if use_memento_de:
+            logger.info(
+                "Memento (Cell 2024 method-of-moments) selected as main DE backend. "
+                "capture_rate=%.4f, num_boot=%d. This replaces scanpy rank_genes_groups for the DE leg of active_score.",
+                memento_capture_rate,
+                memento_num_boot,
             )
 
-    de_df = _run_de_wrapper(
-        adata,
-        groupby,
-        target_group,
-        reference_group,
-        de_method=de_method,
-        is_pseudobulk=is_pseudobulk,
-        pb_backend=pseudobulk_de_backend,
-        n_jobs=effective_n_jobs,
-        strict_pydeseq2_counts=strict_pydeseq2_counts,
-        use_mixed_model=use_mixed_model,
-        sample_col=sample_col if use_mixed_model else None,
-        mixed_model_pval=mixed_model_pval,
-        paired_replicates=paired_replicates,
-        use_memento_de=use_memento_de,
-        memento_capture_rate=memento_capture_rate,
-        memento_num_boot=memento_num_boot,
-        memento_n_cpus=memento_n_cpus,
-        counts=resolved_counts,
-        min_counts_per_gene=pydeseq2_min_counts,
-    )
+        # Auto-resolve preserved raw counts for count-based DE backends (alignment-checked).
+        resolved_counts = None
+        needs_raw_counts = use_memento_de or (is_pseudobulk and pseudobulk_de_backend == "pydeseq2")
+        if needs_raw_counts:
+            resolved_counts = _resolve_aligned_raw_counts(
+                adata, layer="counts", require_integer=True
+            )
+            if resolved_counts is None and ("counts" in adata.layers or getattr(adata, "raw", None)):
+                logger.warning(
+                    "Count-based DE was requested but no safely aligned raw counts were found. "
+                    "Call scat.store_raw_counts(adata) before HVG/normalize, or pass counts= explicitly."
+                )
+
+        de_df = _run_de_wrapper(
+            adata,
+            groupby,
+            target_group,
+            reference_group,
+            de_method=de_method,
+            is_pseudobulk=is_pseudobulk,
+            pb_backend=pseudobulk_de_backend,
+            n_jobs=effective_n_jobs,
+            strict_pydeseq2_counts=strict_pydeseq2_counts,
+            use_mixed_model=use_mixed_model,
+            sample_col=sample_col if use_mixed_model else None,
+            mixed_model_pval=mixed_model_pval,
+            paired_replicates=paired_replicates,
+            use_memento_de=use_memento_de,
+            memento_capture_rate=memento_capture_rate,
+            memento_num_boot=memento_num_boot,
+            memento_n_cpus=memento_n_cpus,
+            counts=resolved_counts,
+            min_counts_per_gene=pydeseq2_min_counts,
+        )
 
     adata.var["logFC"] = de_df["logFC"]
     adata.var["p_val"] = de_df["p_val"]
@@ -760,11 +794,7 @@ def active_score(
         if extra_col in de_df.columns:
             adata.var[extra_col] = de_df[extra_col]
 
-    n_mixed_failed = 0
-    mixed_failed_rate = 0.0
-    mixedlm_logfc_method = None
-    n_mixed_sign_discordant = 0
-    if use_mixed_model:
+    if use_mixed_model and not _skip_de:
         n_mixed_failed = int(
             de_df.attrs.get("n_genes_failed_fit", 0) if hasattr(de_df, "attrs") else 0
         )
@@ -934,6 +964,8 @@ def active_score(
     )
 
     _write_unspliced_excess_columns(adata.var, delta=delta_velocity, residual=residual)
+    if "delta_se" in gamma_info:
+        adata.var["unspliced_excess_se"] = gamma_info["delta_se"]
     adata.var["total_us_counts"] = total_us_raw
     adata.var["total_us_counts_raw"] = total_us_raw
     adata.var["total_us_counts_velocity_layer"] = total_us_velocity
@@ -1431,6 +1463,7 @@ def _finalize_active_score_results(
         "active_score",
         UNSPLICED_EXCESS_DELTA_COL,
         UNSPLICED_EXCESS_RESIDUAL_COL,
+        "unspliced_excess_se",
         "logFC",
         "p_val",
         "p_adj",

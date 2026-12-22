@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 import warnings
 from collections.abc import Iterable
@@ -113,12 +114,16 @@ def _as_var_dataframe(adata: ad.AnnData) -> pd.DataFrame:
     return cast(pd.DataFrame, adata.var)
 
 
+_DECIMAL_INT_RE = re.compile(r"^[+-]?(?:0|[1-9]\d*)\.0+$")
+
+
 def _normalize_group_label(val: Any) -> str | None:
     """Normalize a single group label for stable string matching.
 
-    Handles NaN, bool, int/float (``1.0`` → ``"1"``), and **string** forms from
-    CSV/Excel (``"1.0"`` → ``"1"``, ``"2.0"`` → ``"2"``) so callers can pass
-    ``target_group=1`` or ``"1"`` against obs values stored as ``"1.0"``.
+    Handles NaN, bool, int/float (``1.0`` → ``"1"``), and stringified decimal
+    integers from CSV/Excel (``"1.0"`` → ``"1"``, ``"2.00"`` → ``"2"``) while
+    preserving zero-padded string IDs (``"01"`` stays ``"01"``) and literal
+    group names such as ``"None"``.
     """
     if val is None:
         return None
@@ -139,15 +144,12 @@ def _normalize_group_label(val: Any) -> str | None:
             return str(int(fv))
         return str(fv)
     s = str(val).strip()
-    if s.lower() in ("nan", "<na>", "none", ""):
+    if s.lower() in ("nan", "<na>", ""):
         return None
-    # Stringified numerics from CSV/Excel (e.g. "1.0", "2.00")
-    try:
-        fv = float(s)
-        if np.isfinite(fv) and fv.is_integer():
-            return str(int(fv))
-    except (TypeError, ValueError):
-        pass
+    # Stringified decimal integers from CSV/Excel (e.g. "1.0", "2.00"),
+    # without collapsing zero-padded identifiers like "01" to "1".
+    if _DECIMAL_INT_RE.match(s):
+        return str(int(float(s)))
     return s
 
 
@@ -587,20 +589,74 @@ def _x_gene_dispersion_looks_raw(
     return slope >= slope_threshold
 
 
+def _matrix_finite_summary(X: Any) -> tuple[int, float, float, float, float, bool]:
+    """Return ``(n_finite, mn, mx, mean, std, has_neg)`` without densifying sparse matrices."""
+    X = _require_matrix(X, name="expression matrix")
+    if sparse.issparse(X):
+        data = np.asarray(X.data, dtype=float)
+        total_size = int(X.shape[0]) * int(X.shape[1])
+        n_implicit = max(0, total_size - int(data.size))
+        finite_data = data[np.isfinite(data)]
+        n_finite = int(finite_data.size) + n_implicit
+        if n_finite == 0:
+            return 0, np.nan, np.nan, np.nan, np.nan, False
+        if finite_data.size == 0:
+            return n_finite, 0.0, 0.0, 0.0, 0.0, False
+        has_neg = bool(np.any(finite_data < 0))
+        mn = float(np.min(finite_data))
+        mx = float(np.max(finite_data))
+        if n_implicit > 0:
+            mn = min(mn, 0.0)
+            mx = max(mx, 0.0)
+        s1 = float(np.sum(finite_data))
+        s2 = float(np.sum(finite_data * finite_data))
+        mean = s1 / n_finite
+        var = max(0.0, s2 / n_finite - mean * mean)
+        return n_finite, mn, mx, mean, float(np.sqrt(var)), has_neg
+
+    arr = _dense_expression_matrix(X)
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return 0, np.nan, np.nan, np.nan, np.nan, False
+    has_neg = bool(np.any(finite < 0))
+    mn = float(np.min(finite))
+    mx = float(np.max(finite))
+    mean = float(np.mean(finite))
+    std = float(np.std(finite))
+    return int(finite.size), mn, mx, mean, std, has_neg
+
+
+def _summary_looks_zscore_scaled(
+    n_finite: int, mn: float, mx: float, mean: float, std: float, has_neg: bool
+) -> bool:
+    if n_finite == 0 or not has_neg:
+        return False
+    if mx > 25.0:
+        return False
+    return abs(mean) < 1.0 and 0.25 < std < 5.0 and mn < -0.1
+
+
+def _x_looks_zscore_scaled_matrix(X: Any) -> bool:
+    """Sparse-safe check whether matrix *X* looks z-score scaled (e.g. after ``sc.pp.scale``)."""
+    if sparse.issparse(X):
+        # Fast path: sparse count / log1p matrices have no negative entries.
+        data = X.data
+        if data.size == 0 or not np.any(data < 0):
+            return False
+    return _summary_looks_zscore_scaled(*_matrix_finite_summary(X))
+
+
 def _x_looks_log_normalized(
     X: Any, *, max_check: int = 100000, has_log1p_marker: bool = False
 ) -> bool:
     """Return True when *X* is unlikely to be raw integer counts needing normalize+log1p."""
     if _is_integer_counts_like(X, max_check=max_check):
         return False
-    arr = _dense_expression_matrix(X)
-    finite = arr[np.isfinite(arr)]
-    if finite.size == 0:
+    n_finite, mn, mx, mean, std, has_neg = _matrix_finite_summary(X)
+    if n_finite == 0:
         return False
-    if _x_looks_zscore_scaled(finite):
+    if _summary_looks_zscore_scaled(n_finite, mn, mx, mean, std, has_neg):
         return False
-    mx = float(np.nanmax(finite))
-    has_neg = bool(np.any(finite < 0))
     if has_neg:
         return True
     # Trust an explicit uns['log1p'] marker for non-integer data even when max>20
@@ -628,9 +684,7 @@ def _clear_log_preprocess_metadata(adata: ad.AnnData) -> None:
 
 def _restore_log_from_scaled_x(adata: ad.AnnData) -> bool:
     """Reverse ``sc.pp.scale`` on ``.X`` when mean/std are stored in ``adata.var``."""
-    arr = _dense_expression_matrix(adata.X)
-    finite = arr[np.isfinite(arr)]
-    if finite.size == 0 or not _x_looks_zscore_scaled(finite):
+    if not _x_looks_zscore_scaled_matrix(adata.X):
         return False
 
     if "mean" not in adata.var.columns or "std" not in adata.var.columns:
@@ -663,9 +717,7 @@ def _reconcile_log1p_marker(adata: ad.AnnData) -> bool:
     normalize_total + log1p.
     """
     has_marker = "log1p" in adata.uns
-    arr = _dense_expression_matrix(adata.X)
-    finite = arr[np.isfinite(arr)]
-    x_is_scaled = _x_looks_zscore_scaled(finite) if finite.size else False
+    x_is_scaled = _x_looks_zscore_scaled_matrix(adata.X)
     x_is_log = _x_looks_log_normalized(adata.X, has_log1p_marker=has_marker)
 
     if has_marker and x_is_scaled:
@@ -710,16 +762,18 @@ def _apply_de_preprocess(
     ``auto`` *and* explicit ``normalize_log1p`` are skipped so counts are not
     log-transformed before DESeq2. ``normalize_log1p`` logs a warning in that case.
     """
-    if de_preprocess in ("auto", "normalize_log1p") and not skip_auto:
-        arr = _dense_expression_matrix(adata.X)
-        finite = arr[np.isfinite(arr)]
-        if finite.size and _x_looks_zscore_scaled(finite) and not _restore_log_from_scaled_x(adata):
-            raise ValueError(
-                ".X appears z-score scaled (e.g. after sc.pp.scale) but cannot be restored "
-                "for DE (missing adata.var['mean']/'std']). Use an AnnData copy from before "
-                "scaling, pass de_preprocess='none' with a suitable matrix, or store "
-                "log-normalized expression in adata.raw or a layer."
-            )
+    if (
+        de_preprocess in ("auto", "normalize_log1p")
+        and not skip_auto
+        and _x_looks_zscore_scaled_matrix(adata.X)
+        and not _restore_log_from_scaled_x(adata)
+    ):
+        raise ValueError(
+            ".X appears z-score scaled (e.g. after sc.pp.scale) but cannot be restored "
+            "for DE (missing adata.var['mean']/'std']). Use an AnnData copy from before "
+            "scaling, pass de_preprocess='none' with a suitable matrix, or store "
+            "log-normalized expression in adata.raw or a layer."
+        )
 
     if de_preprocess == "normalize_log1p":
         if skip_auto:
