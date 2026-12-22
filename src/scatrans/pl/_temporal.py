@@ -265,8 +265,18 @@ def _select_module_balanced_terms(
 
     selected_set: set[tuple[str, str]] = set()
     has_strength = "strength" in nodes.columns
+    max_mod_n = max(module_total_counts.values(), default=0)
+    min_keep = min(3, max_terms_per_module)
     for m_keys in mod_members.values():
-        if len(m_keys) <= max_terms_per_module:
+        n_m = len(m_keys)
+        if max_mod_n <= max_terms_per_module:
+            k_target = n_m
+        else:
+            # Sublinear (sqrt) allocation: larger pathway families get proportionally more
+            # displayed nodes up to max_terms_per_module, while small modules keep >=3 (or all).
+            scaled = int(round(max_terms_per_module * np.sqrt(n_m / max_mod_n)))
+            k_target = min(n_m, max(min_keep, min(max_terms_per_module, scaled)))
+        if n_m <= k_target:
             selected_set.update(m_keys)
             continue
 
@@ -297,7 +307,7 @@ def _select_module_balanced_terms(
             )
 
         ranked = sorted(m_keys, key=_rank_key)
-        selected_set.update(ranked[:max_terms_per_module])
+        selected_set.update(ranked[:k_target])
 
     selected_visible = [k for k in visible if k in selected_set]
     return selected_visible, module_total_counts
@@ -624,8 +634,8 @@ def compare_enrichment_map(
         span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
         vis_radii = (
             span
-            * 0.040
-            * min(1.0, np.sqrt(64 / max(len(vis_sizes), 1)))
+            * 0.046
+            * min(1.0, np.sqrt(75 / max(len(vis_sizes), 1)))
             * size_factor
             * np.sqrt(node_scale)
         )
@@ -675,8 +685,8 @@ def compare_enrichment_map(
             span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
             vis_radii = (
                 span
-                * 0.040
-                * min(1.0, np.sqrt(64 / max(len(vis_sizes), 1)))
+                * 0.046
+                * min(1.0, np.sqrt(75 / max(len(vis_sizes), 1)))
                 * size_factor
                 * np.sqrt(node_scale)
             )
