@@ -634,17 +634,46 @@ def compare_enrichment_map(
         span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
         vis_radii = (
             span
-            * 0.046
+            * 0.044
             * min(1.0, np.sqrt(75 / max(len(vis_sizes), 1)))
             * size_factor
             * np.sqrt(node_scale)
         )
-        # Gently separate overlapping module centroids so modules inside a large
-        # connected component have clear breathing room for their hulls and labels.
+        from scipy.spatial import cKDTree
+
+        # 1. Relax intra-module node overlaps first so each module's true footprint is known.
         vis_mods = nodes.iloc[vis_idx]["module_id"].astype(str).to_numpy()
         uniq_mods = list(dict.fromkeys(vis_mods))
+        mod_local = {m_id: np.where(vis_mods == m_id)[0] for m_id in uniq_mods}
+        for idxs in mod_local.values():
+            if len(idxs) < 2:
+                continue
+            sub_p = vis_pos[idxs].copy()
+            sub_r = vis_radii[idxs]
+            for _ in range(80):
+                moved_s = False
+                for a in range(len(idxs)):
+                    for b in range(a + 1, len(idxs)):
+                        delta = sub_p[b] - sub_p[a]
+                        dist = float(np.hypot(delta[0], delta[1]))
+                        req_n = 1.48 * (sub_r[a] + sub_r[b])
+                        if dist < req_n:
+                            direction = (
+                                delta / dist
+                                if dist > 1e-9
+                                else np.array([np.cos(a + b + 0.5), np.sin(a + b + 0.5)])
+                            )
+                            shift = 0.51 * (req_n - dist) * direction
+                            sub_p[a] -= shift
+                            sub_p[b] += shift
+                            moved_s = True
+                if not moved_s:
+                    break
+            vis_pos[idxs] = sub_p
+
+        # 2. Separate module centroids with generous breathing room (keeping vis_radii fixed
+        #    so the added whitespace between module islands is preserved).
         if len(uniq_mods) > 1:
-            mod_local = {m_id: np.where(vis_mods == m_id)[0] for m_id in uniq_mods}
             m_centers = np.array([vis_pos[mod_local[m_id]].mean(axis=0) for m_id in uniq_mods])
             m_radii = np.array(
                 [
@@ -654,20 +683,20 @@ def compare_enrichment_map(
                                 vis_pos[mod_local[m_id]] - m_centers[mi], axis=1
                             ).max()
                         ),
-                        float(vis_radii[mod_local[m_id]].max()) * 1.6,
+                        float(vis_radii[mod_local[m_id]].max()) * 1.5,
                     )
-                    + float(vis_radii[mod_local[m_id]].max()) * 1.4
+                    + float(vis_radii[mod_local[m_id]].max()) * 1.9
                     for mi, m_id in enumerate(uniq_mods)
                 ]
             )
             orig_centers = m_centers.copy()
-            for _ in range(100):
+            for _ in range(140):
                 moved_m = False
                 for a in range(len(uniq_mods)):
                     for b in range(a + 1, len(uniq_mods)):
                         delta = m_centers[b] - m_centers[a]
                         dist = float(np.hypot(delta[0], delta[1]))
-                        req = 1.65 * (m_radii[a] + m_radii[b])
+                        req = 1.38 * (m_radii[a] + m_radii[b])
                         if dist < req:
                             direction = (
                                 delta / dist
@@ -683,16 +712,8 @@ def compare_enrichment_map(
             for mi, m_id in enumerate(uniq_mods):
                 vis_pos[mod_local[m_id]] += m_centers[mi] - orig_centers[mi]
             span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
-            vis_radii = (
-                span
-                * 0.046
-                * min(1.0, np.sqrt(75 / max(len(vis_sizes), 1)))
-                * size_factor
-                * np.sqrt(node_scale)
-            )
-        from scipy.spatial import cKDTree
 
-        for _ in range(100):
+        for _ in range(60):
             moved = False
             nearby = sorted(cKDTree(vis_pos).query_pairs(float(vis_radii.max()) * 2.7))
             for i, j in nearby:
