@@ -210,8 +210,12 @@ def _deconflict_module_labels(fig, axis, annotations: list, pad_px: float = 5.0)
                         dx_px, dy_px = sign * (0.55 * ox + 1.5), 0.0
                     pi_disp = axis.transData.transform(annotations[i].get_position())
                     pj_disp = axis.transData.transform(annotations[j].get_position())
-                    annotations[i].set_position(tuple(inv.transform(pi_disp - np.array([dx_px, dy_px]))))
-                    annotations[j].set_position(tuple(inv.transform(pj_disp + np.array([dx_px, dy_px]))))
+                    annotations[i].set_position(
+                        tuple(inv.transform(pi_disp - np.array([dx_px, dy_px])))
+                    )
+                    annotations[j].set_position(
+                        tuple(inv.transform(pj_disp + np.array([dx_px, dy_px])))
+                    )
                     moved = True
         if not moved:
             break
@@ -282,7 +286,9 @@ def _select_module_balanced_terms(
             continue
 
         def _rank_key(k: tuple[str, str]):
-            is_rep = bool(nodes.loc[k, "representative"]) if "representative" in nodes.columns else False
+            is_rep = (
+                bool(nodes.loc[k, "representative"]) if "representative" in nodes.columns else False
+            )
             fdr_vals = comp.fdr_matrix.loc[k].to_numpy(dtype=float)
             fin_fdr = fdr_vals[np.isfinite(fdr_vals)]
             min_fdr = float(fin_fdr.min()) if fin_fdr.size else 1.0
@@ -290,9 +296,7 @@ def _select_module_balanced_terms(
             nes_vals = comp.nes_matrix.loc[k].to_numpy(dtype=float)
             fin_nes = np.abs(nes_vals[np.isfinite(nes_vals)])
             max_abs_nes = float(fin_nes.max()) if fin_nes.size else np.nan
-            combined = (
-                max_abs_nes * neg_log10_fdr if np.isfinite(max_abs_nes) else neg_log10_fdr
-            )
+            combined = max_abs_nes * neg_log10_fdr if np.isfinite(max_abs_nes) else neg_log10_fdr
             strength_val = (
                 float(nodes.loc[k, "strength"])
                 if has_strength and pd.notna(nodes.loc[k, "strength"])
@@ -379,9 +383,14 @@ def compare_enrichment_map(
 
     Set ``level="term"`` (default) to display all selected pathways, or
     ``level="module"`` for a module-balanced pathway network that preserves every
-    functional module while capping oversized modules to ``max_terms_per_module``
-    terms (default 10 for ``level="module"``) ranked by combined ``|NES|`` and
-    ``-log10(FDR)`` (keeping each module's representative anchor first). Module
+    functional module while sublinearly scaling displayed terms per module
+    between ``min_terms_per_module`` (default 3) and ``max_terms_per_module``
+    (default 10 for ``level="module"``) ranked by combined ``|NES|`` and
+    ``-log10(FDR)`` (keeping each module's representative anchor first).
+    Layout and visual density can be tuned via ``module_spacing`` (default 1.38),
+    ``node_spacing`` (default 1.48 for ``level="module"`` / 1.35 for ``"term"``),
+    ``node_scale``, ``node_border_width``, ``color_by="condition"`` with
+    ``condition_colors``, and ``label_top_n`` (default 10 module labels). Module
     labels omit internal ``M1:`` prefixes by default (``show_module_id=False``).
 
     Pass raw results plus prepare_comparative_enrichment options (gene_sets,
@@ -411,8 +420,7 @@ def compare_enrichment_map(
     elif sector_size_norm != "equal":
         raise ValueError("sector_size must be 'equal' or 'proportional'")
     if (
-        color_by
-        not in {None, "NES", "neg_log10_fdr", "neg_log10_pval", "neg_log10_p", "condition"}
+        color_by not in {None, "NES", "neg_log10_fdr", "neg_log10_pval", "neg_log10_p", "condition"}
         or size_by != "gene_set_size"
     ):
         raise ValueError(
@@ -565,8 +573,7 @@ def compare_enrichment_map(
             }
         elif isinstance(condition_colors, (list, tuple)):
             resolved_cond_colors = {
-                c: str(condition_colors[i % len(condition_colors)])
-                for i, c in enumerate(order)
+                c: str(condition_colors[i % len(condition_colors)]) for i, c in enumerate(order)
             }
         else:
             resolved_cond_colors = {
@@ -703,9 +710,7 @@ def compare_enrichment_map(
                 [
                     max(
                         float(
-                            np.linalg.norm(
-                                vis_pos[mod_local[m_id]] - m_centers[mi], axis=1
-                            ).max()
+                            np.linalg.norm(vis_pos[mod_local[m_id]] - m_centers[mi], axis=1).max()
                         ),
                         float(vis_radii[mod_local[m_id]].max()) * 1.5,
                     )
@@ -854,7 +859,10 @@ def compare_enrichment_map(
                 # Prioritize largest modules if module labels are capped on dense maps
                 mod_groups_list = list(nodes.loc[visible].groupby("module_id", sort=True))
                 mod_groups_list.sort(
-                    key=lambda item: (-module_total_counts.get(str(item[0]), len(item[1])), str(item[0]))
+                    key=lambda item: (
+                        -module_total_counts.get(str(item[0]), len(item[1])),
+                        str(item[0]),
+                    )
                 )
                 max_mod_total = max(
                     (module_total_counts.get(str(mid), len(g)) for mid, g in mod_groups_list),
@@ -863,12 +871,18 @@ def compare_enrichment_map(
                 max_mod_labels = (
                     len(mod_groups_list)
                     if label_top_n is None and level != "module"
-                    else (min(len(mod_groups_list), 10) if label_top_n is None else min(len(mod_groups_list), int(label_top_n)))
+                    else (
+                        min(len(mod_groups_list), 10)
+                        if label_top_n is None
+                        else min(len(mod_groups_list), int(label_top_n))
+                    )
                 )
                 all_mod_centers = np.array(
                     [g[["x", "y"]].to_numpy(dtype=float).mean(axis=0) for _, g in mod_groups_list]
                 )
-                global_center = all_mod_centers.mean(axis=0) if len(all_mod_centers) else np.zeros(2)
+                global_center = (
+                    all_mod_centers.mean(axis=0) if len(all_mod_centers) else np.zeros(2)
+                )
                 for m_rank, (module_id, group) in enumerate(mod_groups_list):
                     coords = group[["x", "y"]].to_numpy(dtype=float)
                     n_shown = len(group)
@@ -941,7 +955,11 @@ def compare_enrichment_map(
                             label_str = f"{title_line}\n{count_line}"
                         else:
                             count_sfx = (
-                                (f" ({n_shown}/{n_total})" if n_shown < n_total else f" (n={n_total})")
+                                (
+                                    f" ({n_shown}/{n_total})"
+                                    if n_shown < n_total
+                                    else f" (n={n_total})"
+                                )
                                 if effective_max_per_module is not None
                                 else ""
                             )
@@ -1000,7 +1018,9 @@ def compare_enrichment_map(
                                 float(center[0]),
                                 float(coords[:, 1].max()) + pad * 0.85,
                                 label_str,
-                                fontsize=max(fontsize - 1, 7) if node_style == "facet" else fontsize,
+                                fontsize=max(fontsize - 1, 7)
+                                if node_style == "facet"
+                                else fontsize,
                                 ha="center",
                                 va="bottom",
                                 color="#444444",
@@ -1112,7 +1132,9 @@ def compare_enrichment_map(
                             theta2,
                             facecolor=color,
                             edgecolor="#888888" if status == "Missing" else "white",
-                            linewidth=0.35 if status == "Missing" else (0.70 if level == "module" else 0.45),
+                            linewidth=0.35
+                            if status == "Missing"
+                            else (0.70 if level == "module" else 0.45),
                             hatch=hatch,
                             zorder=3,
                         )

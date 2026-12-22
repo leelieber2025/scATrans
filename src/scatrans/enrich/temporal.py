@@ -763,11 +763,7 @@ class EnrichmentComparison:
                 scale_c = np.sqrt(len(component)) / denom_scale if len(component) > 1 else 0.14
                 coords = coords / extent * scale_c if len(component) > 1 else np.zeros((1, 2))
                 comp_coords.append(coords)
-                r_c = (
-                    float(np.linalg.norm(coords, axis=1).max())
-                    if len(component) > 1
-                    else 0.12
-                )
+                r_c = float(np.linalg.norm(coords, axis=1).max()) if len(component) > 1 else 0.12
                 comp_radii[idx] = max(r_c, 0.12)
                 comp_unions.append(frozenset().union(*(sets[i] for i in component)))
 

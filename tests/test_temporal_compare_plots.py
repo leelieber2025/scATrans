@@ -476,7 +476,7 @@ def test_compare_module_plots_and_collapsed_map_and_drilldown():
     )
     assert isinstance(fig3p, plt.Figure)
     sec_p = d3p["sectors"]
-    for (_, tid), grp in sec_p.groupby(["database", "term_id"]):
+    for (_, _tid), grp in sec_p.groupby(["database", "term_id"]):
         spans = grp["theta2"] - grp["theta1"]
         assert float(spans.sum()) == pytest.approx(360.0)
     # At least one pathway in _modular_gsea_2tp has asymmetric Day 1 vs Week 1 NES
@@ -582,10 +582,24 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
         else:
             nes1, fdr1 = 1.4 + 0.05 * i, 1e-3
         rows_t1.append(
-            {"database": "GO", "Term": tid, "Description": f"Alpha pathway {i}", "NES": nes1, "p.adjust": fdr1, "TermSize": 17}
+            {
+                "database": "GO",
+                "Term": tid,
+                "Description": f"Alpha pathway {i}",
+                "NES": nes1,
+                "p.adjust": fdr1,
+                "TermSize": 17,
+            }
         )
         rows_t2.append(
-            {"database": "GO", "Term": tid, "Description": f"Alpha pathway {i}", "NES": nes1 * 0.9, "p.adjust": fdr1, "TermSize": 17}
+            {
+                "database": "GO",
+                "Term": tid,
+                "Description": f"Alpha pathway {i}",
+                "NES": nes1 * 0.9,
+                "p.adjust": fdr1,
+                "TermSize": 17,
+            }
         )
 
     # Module B shares 3 genes (G0, G1, G2) with A, but below min_similarity=0.45
@@ -594,10 +608,24 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
         tid = f"B{i}"
         gene_sets[("GO", tid)] = set(base_b[:15] + [f"GB_{i}"])
         rows_t1.append(
-            {"database": "GO", "Term": tid, "Description": f"Beta pathway {i}", "NES": 2.0, "p.adjust": 1e-4, "TermSize": 16}
+            {
+                "database": "GO",
+                "Term": tid,
+                "Description": f"Beta pathway {i}",
+                "NES": 2.0,
+                "p.adjust": 1e-4,
+                "TermSize": 16,
+            }
         )
         rows_t2.append(
-            {"database": "GO", "Term": tid, "Description": f"Beta pathway {i}", "NES": 1.8, "p.adjust": 1e-4, "TermSize": 16}
+            {
+                "database": "GO",
+                "Term": tid,
+                "Description": f"Beta pathway {i}",
+                "NES": 1.8,
+                "p.adjust": 1e-4,
+                "TermSize": 16,
+            }
         )
 
     # Module C is completely orthogonal
@@ -606,10 +634,24 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
         tid = f"C{i}"
         gene_sets[("GO", tid)] = set(base_c[:15] + [f"GC_{i}"])
         rows_t1.append(
-            {"database": "GO", "Term": tid, "Description": f"Gamma pathway {i}", "NES": -2.1, "p.adjust": 1e-4, "TermSize": 16}
+            {
+                "database": "GO",
+                "Term": tid,
+                "Description": f"Gamma pathway {i}",
+                "NES": -2.1,
+                "p.adjust": 1e-4,
+                "TermSize": 16,
+            }
         )
         rows_t2.append(
-            {"database": "GO", "Term": tid, "Description": f"Gamma pathway {i}", "NES": -1.9, "p.adjust": 1e-4, "TermSize": 16}
+            {
+                "database": "GO",
+                "Term": tid,
+                "Description": f"Gamma pathway {i}",
+                "NES": -1.9,
+                "p.adjust": 1e-4,
+                "TermSize": 16,
+            }
         )
 
     comp = prepare_comparative_enrichment(
@@ -667,7 +709,13 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
         show=False,
         return_data=True,
     )
-    span_default = float(np.ptp(data["nodes"].loc[data["displayed_terms"], ["x", "y"]].to_numpy(), axis=0).max())
-    span_wide = float(np.ptp(data_wide["nodes"].loc[data_wide["displayed_terms"], ["x", "y"]].to_numpy(), axis=0).max())
+    span_default = float(
+        np.ptp(data["nodes"].loc[data["displayed_terms"], ["x", "y"]].to_numpy(), axis=0).max()
+    )
+    span_wide = float(
+        np.ptp(
+            data_wide["nodes"].loc[data_wide["displayed_terms"], ["x", "y"]].to_numpy(), axis=0
+        ).max()
+    )
     assert span_wide >= span_default
     plt.close(fig_wide)
