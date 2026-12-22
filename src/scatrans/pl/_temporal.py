@@ -482,11 +482,62 @@ def compare_enrichment_map(
         span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
         vis_radii = (
             span
-            * 0.035
-            * min(1.0, np.sqrt(40 / max(len(vis_sizes), 1)))
+            * 0.032
+            * min(1.0, np.sqrt(36 / max(len(vis_sizes), 1)))
             * np.sqrt(vis_sizes / max(float(vis_sizes.max()), 1.0))
             * np.sqrt(node_scale)
         )
+        # Gently separate overlapping module centroids so modules inside a large
+        # connected component have clear breathing room for their hulls and labels.
+        vis_mods = nodes.iloc[vis_idx]["module_id"].astype(str).to_numpy()
+        uniq_mods = list(dict.fromkeys(vis_mods))
+        if len(uniq_mods) > 1:
+            mod_local = {m_id: np.where(vis_mods == m_id)[0] for m_id in uniq_mods}
+            m_centers = np.array([vis_pos[mod_local[m_id]].mean(axis=0) for m_id in uniq_mods])
+            m_radii = np.array(
+                [
+                    max(
+                        float(
+                            np.linalg.norm(
+                                vis_pos[mod_local[m_id]] - m_centers[mi], axis=1
+                            ).max()
+                        ),
+                        float(vis_radii[mod_local[m_id]].max()) * 1.6,
+                    )
+                    + float(vis_radii[mod_local[m_id]].max()) * 1.4
+                    for mi, m_id in enumerate(uniq_mods)
+                ]
+            )
+            orig_centers = m_centers.copy()
+            for _ in range(100):
+                moved_m = False
+                for a in range(len(uniq_mods)):
+                    for b in range(a + 1, len(uniq_mods)):
+                        delta = m_centers[b] - m_centers[a]
+                        dist = float(np.hypot(delta[0], delta[1]))
+                        req = 1.65 * (m_radii[a] + m_radii[b])
+                        if dist < req:
+                            direction = (
+                                delta / dist
+                                if dist > 1e-9
+                                else np.array([np.cos(a + b + 0.5), np.sin(a + b + 0.5)])
+                            )
+                            shift = 0.5 * (req - dist + 1e-4) * direction
+                            m_centers[a] -= shift
+                            m_centers[b] += shift
+                            moved_m = True
+                if not moved_m:
+                    break
+            for mi, m_id in enumerate(uniq_mods):
+                vis_pos[mod_local[m_id]] += m_centers[mi] - orig_centers[mi]
+            span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
+            vis_radii = (
+                span
+                * 0.030
+                * min(1.0, np.sqrt(36 / max(len(vis_sizes), 1)))
+                * np.sqrt(vis_sizes / max(float(vis_sizes.max()), 1.0))
+                * np.sqrt(node_scale)
+            )
         from scipy.spatial import cKDTree
 
         for _ in range(100):
@@ -596,18 +647,25 @@ def compare_enrichment_map(
             m: plt.get_cmap("Pastel1")(i % 9) for i, m in enumerate(sorted(set(nodes.module_id)))
         }
         for panel, axis in enumerate(axes):
+            module_label_texts = []
             if show_modules and comp.metadata.get("network", {}).get("cluster_method") not in {
                 None,
                 "none",
             }:
-                for module_id, group in nodes.loc[visible].groupby("module_id", sort=True):
+                # Prioritize largest modules if module labels are capped on dense maps
+                mod_groups_list = list(nodes.loc[visible].groupby("module_id", sort=True))
+                mod_groups_list.sort(
+                    key=lambda item: (-module_total_counts.get(str(item[0]), len(item[1])), str(item[0]))
+                )
+                max_mod_labels = (
+                    len(mod_groups_list)
+                    if label_top_n is None and level != "module"
+                    else (min(len(mod_groups_list), 18) if label_top_n is None else min(len(mod_groups_list), int(label_top_n)))
+                )
+                for m_rank, (module_id, group) in enumerate(mod_groups_list):
                     coords = group[["x", "y"]].to_numpy(dtype=float)
-                    pad = max(float(group.radius.max()) * 1.85, span * 0.025)
-                    if len(coords) == 1:
-                        center = coords[0]
-                        width = height = pad * 2.0
-                        angle = 0.0
-                    else:
+                    pad = max(float(group.radius.max()) * 1.85, span * 0.022)
+                    if len(coords) >= 2:
                         centered = coords - coords.mean(axis=0)
                         if np.linalg.norm(centered, axis=1).max() > 1e-12:
                             _, _, vh = np.linalg.svd(centered, full_matrices=False)
@@ -627,17 +685,28 @@ def compare_enrichment_map(
                         width = 2.0 * a0 * scale
                         height = 2.0 * b0 * scale
                         angle = float(np.degrees(np.arctan2(u1[1], u1[0])))
-                    patch = Ellipse(center, width=width, height=height, angle=angle)
-                    patch.set(
-                        facecolor=module_colors[module_id],
-                        edgecolor=module_colors[module_id],
-                        linewidth=0.6,
-                        alpha=0.28,
-                        zorder=0,
-                    )
-                    axis.add_patch(patch)
-                    if draw_module_labels:
-                        mod_name_txt = str(group.module_name.iloc[0])
+                        patch = Ellipse(center, width=width, height=height, angle=angle)
+                        patch.set(
+                            facecolor=module_colors[module_id],
+                            edgecolor=module_colors[module_id],
+                            linewidth=0.6,
+                            alpha=0.28,
+                            zorder=0,
+                        )
+                        axis.add_patch(patch)
+                    else:
+                        center = coords[0]
+                    if draw_module_labels and m_rank < max_mod_labels:
+                        kw_raw = (
+                            str(group["keywords"].iloc[0]).strip()
+                            if "keywords" in group.columns and pd.notna(group["keywords"].iloc[0])
+                            else ""
+                        )
+                        mod_name_txt = (
+                            " · ".join(kw_raw.split(" · ")[:2])
+                            if (level == "module" and kw_raw and not module_names)
+                            else str(group.module_name.iloc[0])
+                        )
                         prefix = f"{module_id}: " if show_module_id else ""
                         n_shown = len(group)
                         n_total = module_total_counts.get(str(module_id), n_shown)
@@ -649,21 +718,35 @@ def compare_enrichment_map(
                             )
                         else:
                             count_sfx = ""
-                        axis.text(
+                        m_txt = axis.text(
                             float(center[0]),
-                            float(coords[:, 1].max()) + pad,
+                            float(coords[:, 1].max()) + pad * 0.85,
                             textwrap.fill(
                                 f"{prefix}{mod_name_txt}{count_sfx}",
-                                width=24,
+                                width=22,
                                 break_long_words=False,
                             ),
-                            fontsize=max(fontsize - 1, 7) if node_style == "facet" else fontsize,
+                            fontsize=max(fontsize - 1.2, 7.0)
+                            if (node_style == "facet" or level == "module")
+                            else fontsize,
                             ha="center",
                             va="bottom",
-                            color="#444444",
+                            color="#1F2937" if level == "module" else "#444444",
                             fontweight="medium",
-                            zorder=4,
+                            bbox=(
+                                {
+                                    "boxstyle": "round,pad=0.14",
+                                    "facecolor": "white",
+                                    "edgecolor": "none",
+                                    "alpha": 0.72,
+                                }
+                                if level == "module"
+                                else None
+                            ),
+                            zorder=6,
                         )
+                        if level == "module":
+                            module_label_texts.append(m_txt)
             for edge in comp.edge_table.itertuples():
                 if edge.source not in visible_set or edge.target not in visible_set:
                     continue
@@ -785,14 +868,12 @@ def compare_enrichment_map(
                 )
             label_nodes = nodes.loc[visible]
             if label_mode == "representative":
-                label_nodes = label_nodes[label_nodes.representative]
-                if level == "module" and draw_module_labels and not label_nodes.empty:
-                    # Avoid duplicating identical text when module label already shows the same name
-                    same_mask = (
-                        label_nodes["term_name"].astype(str).str.strip().str.lower()
-                        == label_nodes["module_name"].astype(str).str.strip().str.lower()
-                    )
-                    label_nodes = label_nodes[~same_mask]
+                if level == "module" and draw_module_labels:
+                    # Module labels already annotate each functional module cleanly;
+                    # avoid stacking duplicate representative term labels on top.
+                    label_nodes = label_nodes.iloc[:0]
+                else:
+                    label_nodes = label_nodes[label_nodes.representative]
             elif label_mode == "hub":
                 label_nodes = label_nodes.sort_values(
                     "strength", ascending=False, kind="stable"
@@ -865,7 +946,7 @@ def compare_enrichment_map(
                     )
             avoid_points = np.concatenate(avoid) if avoid else np.empty((0, 2))
             _maybe_repel_labels(
-                texts,
+                texts + module_label_texts,
                 avoid_points[:, 0],
                 avoid_points[:, 1],
                 axis,

@@ -722,9 +722,17 @@ class EnrichmentComparison:
         )
         from ..pl._enrichment import _spring_layout
 
-        positions = _spring_layout(n, pairs, weights, seed=seed)
-        # Pack disconnected components rather than leaving isolated terms far
-        # outside the connected network. Preserve each component's fixed layout.
+        # Community-aware spring weights: keep intra-module edges strong and soften
+        # cross-module bridges so modules inside a large connected component separate cleanly.
+        if cluster_method not in {None, "none"} and pairs:
+            layout_weights = [
+                w if membership[i] == membership[j] else 0.30 * w
+                for (i, j), w in zip(pairs, weights)
+            ]
+        else:
+            layout_weights = weights
+        positions = _spring_layout(n, pairs, layout_weights, seed=seed)
+        # Pack disconnected components by biological similarity rather than a rigid grid.
         adjacent = {i: set() for i in range(n)}
         for i, j in pairs:
             adjacent[i].add(j)
@@ -744,6 +752,7 @@ class EnrichmentComparison:
             components.sort(key=lambda x: (-len(x), x[0]))
             m = len(components)
             largest = len(components[0])
+            denom_scale = max(np.sqrt(largest), 2.5)
             comp_coords = []
             comp_radii = np.zeros(m, dtype=float)
             comp_unions = []
@@ -751,15 +760,15 @@ class EnrichmentComparison:
                 coords = positions[component]
                 coords = coords - coords.mean(axis=0)
                 extent = max(float(np.ptp(coords, axis=0).max()), 1e-9)
-                scale_c = np.sqrt(len(component) / largest) if len(component) > 1 else 0.18
+                scale_c = np.sqrt(len(component)) / denom_scale if len(component) > 1 else 0.14
                 coords = coords / extent * scale_c if len(component) > 1 else np.zeros((1, 2))
                 comp_coords.append(coords)
                 r_c = (
                     float(np.linalg.norm(coords, axis=1).max())
                     if len(component) > 1
-                    else 0.14
+                    else 0.12
                 )
-                comp_radii[idx] = max(r_c, 0.14)
+                comp_radii[idx] = max(r_c, 0.12)
                 comp_unions.append(frozenset().union(*(sets[i] for i in component)))
 
             # Build continuous inter-component similarity matrix (gene-union + max pairwise sim)
