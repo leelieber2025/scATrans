@@ -163,6 +163,70 @@ def _comparison(results, condition_order, fdr_cutoff, prepare_kwargs, p_type=Non
     )
 
 
+def _deconflict_module_labels(fig, axis, annotations: list, pad_px: float = 5.0) -> None:
+    """Iteratively separate overlapping module label bounding boxes in display space."""
+    if len(annotations) < 2:
+        return
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    inv = axis.transData.inverted()
+    for _ in range(100):
+        boxes = [ann.get_window_extent(renderer) for ann in annotations]
+        moved = False
+        for i in range(len(annotations)):
+            bi = boxes[i]
+            for j in range(i + 1, len(annotations)):
+                bj = boxes[j]
+                ox = min(bi.x1, bj.x1) - max(bi.x0, bj.x0) + pad_px
+                oy = min(bi.y1, bj.y1) - max(bi.y0, bj.y0) + pad_px
+                if ox > 0.0 and oy > 0.0:
+                    cix, ciy = 0.5 * (bi.x0 + bi.x1), 0.5 * (bi.y0 + bi.y1)
+                    cjx, cjy = 0.5 * (bj.x0 + bj.x1), 0.5 * (bj.y0 + bj.y1)
+                    # Prefer separating along the axis needing the smaller shift
+                    if oy <= ox * 1.35:
+                        sign = 1.0 if cjy >= ciy else -1.0
+                        dx_px, dy_px = 0.0, sign * (0.55 * oy + 1.5)
+                    else:
+                        sign = 1.0 if cjx >= cix else -1.0
+                        dx_px, dy_px = sign * (0.55 * ox + 1.5), 0.0
+                    pi_disp = axis.transData.transform(annotations[i].get_position())
+                    pj_disp = axis.transData.transform(annotations[j].get_position())
+                    annotations[i].set_position(tuple(inv.transform(pi_disp - np.array([dx_px, dy_px]))))
+                    annotations[j].set_position(tuple(inv.transform(pj_disp + np.array([dx_px, dy_px]))))
+                    moved = True
+        if not moved:
+            break
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+
+    # Expand axis limits gently if any pushed-out label extends past the frame
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    inv = axis.transData.inverted()
+    xlim = list(axis.get_xlim())
+    ylim = list(axis.get_ylim())
+    changed = False
+    for ann in annotations:
+        b = ann.get_window_extent(renderer)
+        p0 = inv.transform((b.x0 - 6.0, b.y0 - 6.0))
+        p1 = inv.transform((b.x1 + 6.0, b.y1 + 6.0))
+        if p0[0] < xlim[0]:
+            xlim[0] = float(p0[0])
+            changed = True
+        if p1[0] > xlim[1]:
+            xlim[1] = float(p1[0])
+            changed = True
+        if p0[1] < ylim[0]:
+            ylim[0] = float(p0[1])
+            changed = True
+        if p1[1] > ylim[1]:
+            ylim[1] = float(p1[1])
+            changed = True
+    if changed:
+        axis.set_xlim(xlim)
+        axis.set_ylim(ylim)
+
+
 def _select_module_balanced_terms(
     visible: list[tuple[str, str]],
     nodes: pd.DataFrame,
@@ -647,7 +711,7 @@ def compare_enrichment_map(
             m: plt.get_cmap("Pastel1")(i % 9) for i, m in enumerate(sorted(set(nodes.module_id)))
         }
         for panel, axis in enumerate(axes):
-            module_label_texts = []
+            module_annotations = []
             if show_modules and comp.metadata.get("network", {}).get("cluster_method") not in {
                 None,
                 "none",
@@ -660,8 +724,12 @@ def compare_enrichment_map(
                 max_mod_labels = (
                     len(mod_groups_list)
                     if label_top_n is None and level != "module"
-                    else (min(len(mod_groups_list), 18) if label_top_n is None else min(len(mod_groups_list), int(label_top_n)))
+                    else (min(len(mod_groups_list), 10) if label_top_n is None else min(len(mod_groups_list), int(label_top_n)))
                 )
+                all_mod_centers = np.array(
+                    [g[["x", "y"]].to_numpy(dtype=float).mean(axis=0) for _, g in mod_groups_list]
+                )
+                global_center = all_mod_centers.mean(axis=0) if len(all_mod_centers) else np.zeros(2)
                 for m_rank, (module_id, group) in enumerate(mod_groups_list):
                     coords = group[["x", "y"]].to_numpy(dtype=float)
                     pad = max(float(group.radius.max()) * 1.85, span * 0.022)
@@ -694,8 +762,10 @@ def compare_enrichment_map(
                             zorder=0,
                         )
                         axis.add_patch(patch)
+                        mod_rad = 0.5 * max(width, height)
                     else:
                         center = coords[0]
+                        mod_rad = pad
                     if draw_module_labels and m_rank < max_mod_labels:
                         kw_raw = (
                             str(group["keywords"].iloc[0]).strip()
@@ -718,35 +788,68 @@ def compare_enrichment_map(
                             )
                         else:
                             count_sfx = ""
-                        m_txt = axis.text(
-                            float(center[0]),
-                            float(coords[:, 1].max()) + pad * 0.85,
-                            textwrap.fill(
-                                f"{prefix}{mod_name_txt}{count_sfx}",
-                                width=22,
-                                break_long_words=False,
-                            ),
-                            fontsize=max(fontsize - 1.2, 7.0)
-                            if (node_style == "facet" or level == "module")
-                            else fontsize,
-                            ha="center",
-                            va="bottom",
-                            color="#1F2937" if level == "module" else "#444444",
-                            fontweight="medium",
-                            bbox=(
-                                {
-                                    "boxstyle": "round,pad=0.14",
-                                    "facecolor": "white",
-                                    "edgecolor": "none",
-                                    "alpha": 0.72,
-                                }
-                                if level == "module"
-                                else None
-                            ),
-                            zorder=6,
+                        label_str = textwrap.fill(
+                            f"{prefix}{mod_name_txt}{count_sfx}",
+                            width=20,
+                            break_long_words=False,
                         )
                         if level == "module":
-                            module_label_texts.append(m_txt)
+                            # Push initial label radially outward from local dense cluster
+                            # so labels fan out around the perimeter with crisp leader lines.
+                            dists_m = np.linalg.norm(all_mod_centers - center, axis=1)
+                            local_mask = dists_m <= max(span * 0.35, mod_rad * 4.5)
+                            ref_center = (
+                                all_mod_centers[local_mask].mean(axis=0)
+                                if local_mask.sum() >= 3
+                                else global_center
+                            )
+                            out_vec = center - ref_center
+                            out_norm = float(np.linalg.norm(out_vec))
+                            if out_norm > 1e-6:
+                                out_dir = out_vec / out_norm
+                            else:
+                                ang = m_rank * 2.399963229728653
+                                out_dir = np.array([np.cos(ang), np.sin(ang)])
+                            init_xy = center + out_dir * (mod_rad + max(pad * 1.4, span * 0.045))
+                            ann = axis.annotate(
+                                label_str,
+                                xy=(float(center[0]), float(center[1])),
+                                xytext=(float(init_xy[0]), float(init_xy[1])),
+                                fontsize=max(fontsize - 1.4, 7.0),
+                                ha="center",
+                                va="center",
+                                color="#111827",
+                                fontweight="medium",
+                                bbox={
+                                    "boxstyle": "round,pad=0.22",
+                                    "facecolor": "white",
+                                    "edgecolor": "#D1D5DB",
+                                    "linewidth": 0.55,
+                                    "alpha": 0.92,
+                                },
+                                arrowprops={
+                                    "arrowstyle": "-",
+                                    "color": "#6B7280",
+                                    "lw": 0.65,
+                                    "alpha": 0.80,
+                                    "shrinkA": 2,
+                                    "shrinkB": 4,
+                                },
+                                zorder=7,
+                            )
+                            module_annotations.append(ann)
+                        else:
+                            axis.text(
+                                float(center[0]),
+                                float(coords[:, 1].max()) + pad * 0.85,
+                                label_str,
+                                fontsize=max(fontsize - 1, 7) if node_style == "facet" else fontsize,
+                                ha="center",
+                                va="bottom",
+                                color="#444444",
+                                fontweight="medium",
+                                zorder=4,
+                            )
             for edge in comp.edge_table.itertuples():
                 if edge.source not in visible_set or edge.target not in visible_set:
                     continue
@@ -946,12 +1049,14 @@ def compare_enrichment_map(
                     )
             avoid_points = np.concatenate(avoid) if avoid else np.empty((0, 2))
             _maybe_repel_labels(
-                texts + module_label_texts,
+                texts,
                 avoid_points[:, 0],
                 avoid_points[:, 1],
                 axis,
                 label_repel=label_repel,
             )
+            if module_annotations and label_repel:
+                _deconflict_module_labels(fig, axis, module_annotations)
             axis.axis("off")
             default_map_title = (
                 (
