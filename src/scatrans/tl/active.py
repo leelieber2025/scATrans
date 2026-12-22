@@ -746,7 +746,9 @@ def active_score(
             resolved_counts = _resolve_aligned_raw_counts(
                 adata, layer="counts", require_integer=True
             )
-            if resolved_counts is None and ("counts" in adata.layers or getattr(adata, "raw", None)):
+            if resolved_counts is None and (
+                "counts" in adata.layers or getattr(adata, "raw", None)
+            ):
                 logger.warning(
                     "Count-based DE was requested but no safely aligned raw counts were found. "
                     "Call scat.store_raw_counts(adata) before HVG/normalize, or pass counts= explicitly."
@@ -1143,7 +1145,13 @@ def active_score(
     )
 
     total_w = weight_fc + weight_unspliced + weight_pval
-    real_score = (weight_fc * s1 + weight_unspliced * s2 + weight_pval * s3) / total_w * 100.0
+    if _skip_de:
+        # When internal DE was skipped (external DE table supplied), active_score
+        # would only reflect the residual leg (missing logFC/p_adj legs) — report NaN
+        # instead of a silently deflated partial score.
+        real_score = np.full(adata.n_vars, np.nan, dtype=float)
+    else:
+        real_score = (weight_fc * s1 + weight_unspliced * s2 + weight_pval * s3) / total_w * 100.0
     adata.var["active_score"] = real_score
 
     # Soft-scale λ is estimated from *this* run's gene vectors (median positive / ln2).

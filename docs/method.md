@@ -273,7 +273,7 @@ Eq. 4 then follows unchanged with $\Delta_{g}^{M}$ in place of $\Delta_{g}$. **S
 
 ### S2. Optional reference-ratio estimators
 
-Eq. 2 (`gamma_method="heuristic_shrink"`) is the default. Three alternatives replace Eq. 2 only; Eqs. 3–5 are unaffected.
+`gamma_method="auto"` (`None`) is the default: it uses **`empirical_bayes`** on the cell-level path (avoiding over-shrinkage when per-cell mean counts are much smaller than $\eta = 5$) and **`heuristic_shrink`** (Eq. 2) on the pseudobulk path. Note also that the per-gene uncertainty SE (`unspliced_excess_se`) is computed across observational units — on the cell-level path it reflects within-group cell sampling variance only and does **not** include inter-sample variation, so pseudobulk is preferred whenever biological replicates exist. Three explicit alternatives replace Eq. 2 only; Eqs. 3–5 are unaffected.
 
 **(a)** `robust_median`**.** The shrinkage anchor $\rho_{0}$ is replaced by the median of the per-gene reference ratios, computed over expressed genes only:
 
@@ -301,9 +301,9 @@ The DE backend supplies ${logFC}_{g}$ and $p_{g}^{adj}$ as reported outputs; the
 
 | Option                      | Values (default in bold)                                        | Affects                              | Notes                                           |
 |:----------------------------|:----------------------------------------------------------------|:-------------------------------------|:------------------------------------------------|
-| Observational unit          | **pseudobulk (Mode A)** / cell (B) / kNN-smoothed cell (C)      | $\bar{U},\bar{S}$ in Eqs. 2–3        | Residual shuffle: cells (A/B) or MixedLM clusters |
+| Observational unit          | **pseudobulk (Mode A)** / cell (B) / kNN-smoothed cell (C)      | $\bar{U},\bar{S}$ in Eqs. 2–3        | Residual shuffle: samples (A, MixedLM) or cells (B) |
 | DE backend                  | **PyDESeq2** / Scanpy t-test / Wilcoxon / mixed LM / Memento    | ${logFC}_{g},\ p_{g}^{adj}$ in Eq. 5 | Must be identical in observed and permuted runs |
-| `gamma_method`              | **heuristic\_shrink** / robust\_median / empirical\_bayes / raw | Eq. 2 → S1, S2                       | EB recommended for small reference groups       |
+| `gamma_method`              | **auto** (**empirical\_bayes** cell-level, **heuristic\_shrink** pseudobulk) / robust\_median / raw | Eq. 2 → S1, S2 | EB prevents over-shrinkage at cell-level and small ref |
 | `prior_weight` $\eta$       | **5.0**                                                         | Eq. 2                                | Larger = stronger shrinkage to $\rho_{0}$       |
 | `bias_correction`           | **huber\_length\_intron** / none                                | Eq. 4                                | Median-centering fallback is automatic           |
 | `n_perm` $B$ (residual FDR) | **100**                                                         | Eq. 5 residual p / FDR               | Residual permutation in `active_score` / design; FDR usable only when $B_{eff} \geq 100$. Separate from program calibration (`program_mechanism_permutation_calibrated` defaults to **200**) |

@@ -646,7 +646,11 @@ def partition_de_by_mechanism(
     )
     if de_source == "builtin":
         pseudoreplication_warning = not used_pb_or_mixed
-        if pseudoreplication_warning and sample_col is not None and sample_col in getattr(adata, "obs", {}):
+        if (
+            pseudoreplication_warning
+            and sample_col is not None
+            and sample_col in getattr(adata, "obs", {})
+        ):
             logger.warning(
                 "partition_de_by_mechanism: sample_col=%r did not meet the pseudobulk "
                 "replicate threshold (>=3 samples per group) — DE fell back to cell-level "
@@ -660,7 +664,9 @@ def partition_de_by_mechanism(
         )
     else:
         pseudoreplication_warning = (
-            sample_col is None or sample_col not in getattr(adata, "obs", {}) or not used_pb_or_mixed
+            sample_col is None
+            or sample_col not in getattr(adata, "obs", {})
+            or not used_pb_or_mixed
         )
 
     resolved_gamma_method = (

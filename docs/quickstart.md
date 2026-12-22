@@ -137,6 +137,7 @@ cal = scat.program_mechanism_permutation_calibrated(
     groupby="condition",
     target_group="Disease",
     reference_group="Control",
+    sample_col="sample",       # permute at sample level (pass paired_replicates=True for paired donors)
     organism="mouse",
     restrict_to_selected=True,
     n_perm=200,

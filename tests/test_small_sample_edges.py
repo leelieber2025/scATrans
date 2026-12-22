@@ -94,8 +94,12 @@ def test_two_cells_per_group_all_zero_gene_returns_finite_outputs():
         show_plot=False,
     )
 
-    numeric = all_results.select_dtypes(include=[np.number])
+    numeric = all_results.select_dtypes(include=[np.number]).drop(
+        columns=["unspliced_excess_se"], errors="ignore"
+    )
     assert np.isfinite(numeric.to_numpy()).all()
+    if "unspliced_excess_se" in all_results.columns:
+        assert np.isnan(float(all_results.loc["all_zero", "unspliced_excess_se"]))
     assert "all_zero" in all_results.index
     row = all_results.loc["all_zero"]
     assert np.isfinite(float(row["logFC"]))
@@ -147,7 +151,12 @@ def test_two_cells_per_group_entire_matrix_zero_counts():
     )
 
     assert len(all_results) == adata.n_vars
-    assert np.isfinite(all_results.select_dtypes(include=[np.number]).to_numpy()).all()
+    numeric = all_results.select_dtypes(include=[np.number]).drop(
+        columns=["unspliced_excess_se"], errors="ignore"
+    )
+    assert np.isfinite(numeric.to_numpy()).all()
+    if "unspliced_excess_se" in all_results.columns:
+        assert np.isnan(all_results["unspliced_excess_se"].to_numpy()).all()
 
 
 def test_diagnose_and_recommend_workflow_survive_one_cell_per_group():

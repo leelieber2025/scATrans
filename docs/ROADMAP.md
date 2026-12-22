@@ -1,6 +1,6 @@
 # Roadmap
 
-**Sequence:** testing → manuscript → **1.0** and preprint. Stay on **0.10.x
+**Sequence:** testing → manuscript → **1.0** and preprint. Stay on **0.11.x
 (Beta)** until the manuscript is complete. This is not a calendar commitment.
 
 **Scope:** a method package whose primary workflow is DE selection followed by
@@ -20,20 +20,20 @@ numbers of third-party methods, or replacing general DE tools such as scanpy.
 ```text
   Phase T          Phase M           Phase R
   Testing          Manuscript        Release
-  (0.10.x)         (0.10.x freeze)   (1.0.0 + preprint)
+  (0.11.x)         (0.11.x freeze)   (1.0.0 + preprint)
       │                 │                    │
       ▼                 ▼                    ▼
   CI green +       Paper text,         SemVer stable,
   paper-critical   figures, methods    PyPI 1.0,
   paths covered    locked to a         CITATION + preprint
-  + real-data      pinable 0.10.x
+  + real-data      pinable 0.11.x
   smoke for paper
 ```
 
 | Phase | Version | Exit criterion |
 |-------|---------|----------------|
-| **T — Testing** | 0.10.x | Paper-critical paths tested; real-data smoke for manuscript figures recorded; no open API churn planned |
-| **M — Manuscript** | **freeze** a 0.10.x pin | Full draft + figures/tables reproducible from that pin; Methods cite version + cutoffs |
+| **T — Testing** | 0.11.x | Paper-critical paths tested; real-data smoke for manuscript figures recorded; no open API churn planned |
+| **M — Manuscript** | **freeze** a 0.11.x pin | Full draft + figures/tables reproducible from that pin; Methods cite version + cutoffs |
 | **R — Release** | **1.0.0** | Paper complete → tag 1.0 → preprint (+ Zenodo/software cite as needed) |
 
 Do **not** label 1.0 during drafting. Do **not** expand the public API surface
@@ -86,11 +86,11 @@ defensible**, not maximal coverage for its own sake.
 - [ ] CI default suite green; `_de` gate green with pydeseq2
 - [ ] Every analysis step **named in the paper** has a test or a recorded real-data script
 - [ ] Real-data smoke log for manuscript figures
-- [ ] Decision: **pin version** for Methods (e.g. `scatrans==0.10.x`) and stop feature work
+- [ ] Decision: **pin version** for Methods (e.g. `scatrans==0.11.x`) and stop feature work
 
 ---
 
-## Phase M — Manuscript (while still 0.10.x)
+## Phase M — Manuscript (while still 0.11.x)
 
 Goal: a complete paper whose computational results are **reproducible from a
 pinned Beta**, not from a moving target.
@@ -108,7 +108,7 @@ pinned Beta**, not from a moving target.
 
 ### Writing discipline
 
-1. **Pin** the package version in Methods (`scatrans` 0.10.x + key extras).
+1. **Pin** the package version in Methods (`scatrans` 0.11.x + key extras).
 2. Report **cutoffs and presets**, not only “default”.
 3. Prefer public API: `import scatrans as scat` / `scat.pl` / `scat.qc`.
 4. No public API renames during revision unless a reviewer forces it—and then
@@ -117,7 +117,7 @@ pinned Beta**, not from a moving target.
 ### Phase M exit checklist
 
 - [ ] Full draft (abstract → discussion) internally complete
-- [ ] All figures/tables reproducible from pinned 0.10.x + recorded recipe
+- [ ] All figures/tables reproducible from pinned 0.11.x + recorded recipe
 - [ ] Limitations match `statistical_guidance` / domain assumptions
 - [ ] Software availability statement ready (GitHub, PyPI, license Apache-2.0;
       data licenses for GO/KEGG noted)
@@ -137,7 +137,7 @@ Order after the manuscript is **done** (ready to post):
    - SemVer note in docs (breaking = major after 1.0)
    - Optional: TestPyPI dry-run, then PyPI
 3. **Preprint** — post with software version **1.0.0** (or “results produced
-   with 0.10.x; software released as 1.0.0 with the same public API” if you
+   with 0.11.x; software released as 1.0.0 with the same public API” if you
    must distinguish analysis pin vs marketing version—prefer **one clear
    story**: analysis redone or confirmed on 1.0 if time allows).
 4. **Cite** — update `CITATION.cff` / README with preprint DOI when available.

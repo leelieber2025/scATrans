@@ -295,24 +295,50 @@ def annotate_mechanism_class(
     label[up_ok & (np.abs(support) < class_threshold)] = "ambiguous"
 
     # Uncertainty gate: relative MAD standardization always produces O(1) z-scores even
-    # when U/S did not change (pure sampling noise). When per-gene residual SE is available,
-    # require |residual| / SE >= uncertainty_z_threshold before assigning a hard label.
+    # when U/S did not change (pure sampling noise). When per-gene residual SE is available
+    # (in raw residual units), require |raw_residual| / SE >= uncertainty_z_threshold before
+    # assigning a hard label. Genes with NaN/non-positive SE are demoted to ambiguous rather
+    # than bypassing the gate. When residual_col is abundance-normalized (abnorm), use the
+    # matched raw residual column for the numerator so units agree; otherwise skip with a
+    # warning if no unit-matched residual column exists.
     n_demoted_by_uncertainty = 0
+    uncertainty_gate_skipped_reason: str | None = None
     if (
         uncertainty_z_threshold is not None
         and uncertainty_z_threshold > 0
         and se_col is not None
         and se_col in df.columns
     ):
-        se = pd.to_numeric(df[se_col], errors="coerce").to_numpy(float)
-        se_valid = np.isfinite(se) & (se > 0) & np.isfinite(resid)
-        z_unc = np.full(len(df), np.nan, dtype=float)
-        z_unc[se_valid] = np.abs(resid[se_valid]) / se[se_valid]
-        hard_mask = (label == "transcription-driven") | (label == "stabilization-driven")
-        demote = hard_mask & se_valid & (z_unc < uncertainty_z_threshold)
-        n_demoted_by_uncertainty = int(demote.sum())
-        if n_demoted_by_uncertainty > 0:
-            label[demote] = "ambiguous"
+        raw_resid_for_se: np.ndarray | None = None
+        if rc in (UNSPLICED_EXCESS_RESIDUAL_COL, LEGACY_VELOCITY_RESIDUAL_COL):
+            raw_resid_for_se = resid
+        elif UNSPLICED_EXCESS_RESIDUAL_COL in df.columns:
+            raw_resid_for_se = pd.to_numeric(
+                df[UNSPLICED_EXCESS_RESIDUAL_COL], errors="coerce"
+            ).to_numpy(float)
+        elif LEGACY_VELOCITY_RESIDUAL_COL in df.columns:
+            raw_resid_for_se = pd.to_numeric(
+                df[LEGACY_VELOCITY_RESIDUAL_COL], errors="coerce"
+            ).to_numpy(float)
+        else:
+            uncertainty_gate_skipped_reason = "residual_unit_mismatch"
+            logger.warning(
+                "annotate_mechanism_class: skipping uncertainty gate because residual_col=%r "
+                "is not in the same units as %r and no raw residual column is present.",
+                rc,
+                se_col,
+            )
+
+        if raw_resid_for_se is not None:
+            se = pd.to_numeric(df[se_col], errors="coerce").to_numpy(float)
+            se_valid = np.isfinite(se) & (se > 0) & np.isfinite(raw_resid_for_se)
+            z_unc = np.full(len(df), np.nan, dtype=float)
+            z_unc[se_valid] = np.abs(raw_resid_for_se[se_valid]) / se[se_valid]
+            hard_mask = (label == "transcription-driven") | (label == "stabilization-driven")
+            demote = hard_mask & (~se_valid | (z_unc < uncertainty_z_threshold))
+            n_demoted_by_uncertainty = int(demote.sum())
+            if n_demoted_by_uncertainty > 0:
+                label[demote] = "ambiguous"
 
     # Low reliability: do not assign transcription- or stabilization-driven labels.
     n_hard_suppressed = 0
@@ -386,6 +412,7 @@ def annotate_mechanism_class(
         "class_threshold": class_threshold,
         "uncertainty_z_threshold": uncertainty_z_threshold,
         "n_demoted_by_uncertainty": n_demoted_by_uncertainty,
+        "uncertainty_gate_skipped_reason": uncertainty_gate_skipped_reason,
         "preset": preset,
         "reliability": reliability,
         "suppress_hard_labels_when_unreliable": bool(suppress_hard_labels_when_unreliable),

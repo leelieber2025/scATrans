@@ -74,11 +74,13 @@ cal = scat.program_mechanism_permutation_calibrated(
     groupby="condition",
     target_group="Disease",
     reference_group="Control",
+    sample_col="sample",           # recommended: sample-level permutation when replicates exist
+    # paired_replicates=True,      # set True when sample_col IDs are paired donors across conditions
     organism="mouse",
     restrict_to_selected=True,     # same membership as res.programs figures
     n_perm=200,                    # package default; floor p ≈ 1/201; raise for a finer grid
     random_state=0,
-    # block_col="donor",           # optional: shuffle within batch/donor
+    # block_col="batch",           # optional: shuffle within a crossed blocking factor
 )
 print(cal[["observed_mean", "null_mean", "calibrated", "p_perm"]])
 ```

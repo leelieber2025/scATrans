@@ -300,7 +300,7 @@ prog_im = scat.program_mechanism_induction_matched(
 
 # Absolute placement (observed mean − same gene set under label shuffles)
 # cal = scat.program_mechanism_permutation_calibrated(
-#     adata, gene_sets, de=frozen_de, n_perm=200, restrict_to_selected=True,
+#     adata, gene_sets, de=frozen_de, sample_col="sample", n_perm=200, restrict_to_selected=True,
 # )
 # Full example: {doc}`workflow`
 
@@ -320,8 +320,15 @@ Do not run ORA on genes split by `mechanism_class`.
 The core unspliced excess uses a per-gene reference gamma = U_ref / S_ref
 (shrunk).
 
-- Default: `gamma_method="heuristic_shrink"` + `prior_weight=5.0` (additive
-  pseudo-count shrinkage toward a global ratio).
+- Default (`gamma_method=None` / `"auto"`): **`"empirical_bayes"`** on the
+  cell-level path (where per-cell mean counts are typically `<< prior_weight=5.0`)
+  and **`"heuristic_shrink"`** (`prior_weight=5.0`, additive pseudo-count
+  shrinkage toward a global ratio) on the pseudobulk path.
+- Note on uncertainty gating: `unspliced_excess_se` estimates delta-method
+  sampling SE from the observational units (cells on the cell-level path,
+  biological samples on the pseudobulk path). Cell-level SE does **not** capture
+  inter-sample biological variance, so prefer pseudobulk (`sample_col=...` with
+  ≥3 replicates per group) whenever biological replicates are available.
 - For small reference groups, try `gamma_method="robust_median"`: a
   **heuristic variant** of the above that uses the *median of per-gene* U/S
   ratios (instead of the global sum ratio) as the shrinkage anchor. It is
