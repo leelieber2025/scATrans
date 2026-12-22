@@ -1657,6 +1657,7 @@ def _format_module_label(
     *,
     label_style: str = "keywords",
     show_count: bool = True,
+    show_module_id: bool = False,
     max_label_len: int | None = 44,
 ) -> str:
     mod_id = str(row["module_id"])
@@ -1674,7 +1675,7 @@ def _format_module_label(
             f"{kw} ({rep})" if kw and rep and kw.lower() != rep.lower() else (mod_name or rep or kw)
         )
     suffix = f" (n={int(row['n_terms'])})" if show_count else ""
-    prefix = f"{mod_id}: "
+    prefix = f"{mod_id}: " if show_module_id else ""
     if max_label_len is not None:
         budget = max(max_label_len - len(prefix) - len(suffix), 8)
         core = _truncate_label(core, budget)
@@ -1696,6 +1697,7 @@ def compare_module_plot(
     show_composition: bool = True,
     show_delta: bool = True,
     label_style: str = "keywords",
+    show_module_id: bool = False,
     max_label_len: int | None = 44,
     sig_frac_cutoff: float = 0.25,
     condition_colors=None,
@@ -1835,7 +1837,12 @@ def compare_module_plot(
     mod_ids = list(work["module_id"])
     n_rows = len(mod_ids)
     labels = [
-        _format_module_label(work.iloc[i], label_style=label_norm, max_label_len=max_label_len)
+        _format_module_label(
+            work.iloc[i],
+            label_style=label_norm,
+            show_module_id=show_module_id,
+            max_label_len=max_label_len,
+        )
         for i in range(n_rows)
     ]
 
@@ -2265,6 +2272,7 @@ def compare_module_scatter(
     zoom_to_data: bool | str = "auto",
     repel_labels: bool = True,
     label_style: str = "keywords",
+    show_module_id: bool = False,
     max_label_len: int | None = 30,
     sig_frac_cutoff: float = 0.25,
     cmap=None,
@@ -2635,6 +2643,7 @@ def compare_module_scatter(
                         work.iloc[i],
                         label_style=label_norm,
                         show_count=True,
+                        show_module_id=show_module_id,
                         max_label_len=max_label_len,
                     )
                     ax.annotate(
@@ -2664,6 +2673,7 @@ def compare_module_scatter(
                     work.iloc[i],
                     label_style=label_norm,
                     show_count=True,
+                    show_module_id=show_module_id,
                     max_label_len=max_label_len,
                 )
                 ax.text(

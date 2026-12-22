@@ -420,9 +420,14 @@ fig, ax, msc_data = scat.pl.compare_module_scatter(
     comp_mod, top_n=20, top_n_labels=10, color_by="delta", return_data=True,
 )
 
-# 4. Collapsed split-node module network + single-module drill-down
+# 4. Module-balanced enrichment map (preserves all modules; caps oversized ones
+#    by combined FDR + |NES|, with similarity-driven inter-module layout) + drill-down
 fig, ax, mmap_data = scat.pl.compare_enrichment_map(
-    comp_mod, level="module", min_cluster_size=10, module_edge_cutoff=0.15,
+    comp_mod,
+    level="module",
+    max_terms_per_module=10,
+    min_cluster_size=3,
+    sector_size="proportional",
     return_data=True,
 )
 fig, ax = scat.pl.compare_lollipop_plot(comp_mod, module="M1", top_n=12, show_delta=True)

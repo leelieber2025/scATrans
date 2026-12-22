@@ -421,19 +421,67 @@ def test_compare_module_plots_and_collapsed_map_and_drilldown():
     )
     plt.close(fig2b)
 
-    # 3. Collapsed module network map
+    # 3. Module-balanced enrichment map (level="module", equal & proportional sector_size)
     fig3, ax3, d3 = compare_enrichment_map(
         comp,
         level="module",
         min_cluster_size=2,
-        module_edge_cutoff=0.01,
         label_repel=False,
         show=False,
         return_data=True,
     )
     assert isinstance(fig3, plt.Figure)
     assert len(d3["modules"]) >= 2
+    assert "sectors" in d3
+    assert len(d3["displayed_terms"]) >= len(d3["modules"])
+    eq_spans = d3["sectors"]["theta2"] - d3["sectors"]["theta1"]
+    assert np.allclose(eq_spans, 180.0)
+    # Default show_module_id=False hides M1:/M2: prefix
+    assert all(not t.get_text().startswith("M") or ": " not in t.get_text() for t in ax3.texts)
     plt.close(fig3)
+
+    # Custom max_terms_per_module caps oversized modules while preserving all modules
+    fig3_cap, _, d3_cap = compare_enrichment_map(
+        comp,
+        level="module",
+        max_terms_per_module=2,
+        min_cluster_size=2,
+        label_repel=False,
+        show=False,
+        return_data=True,
+    )
+    assert len(d3_cap["modules"]) == len(d3["modules"])
+    assert (d3_cap["modules"]["n_terms_shown"] <= 2).all()
+    plt.close(fig3_cap)
+
+    fig3_id, ax3_id = compare_enrichment_map(
+        comp,
+        level="module",
+        show_module_id=True,
+        min_cluster_size=2,
+        label_repel=False,
+        show=False,
+    )
+    assert any(t.get_text().startswith("M") and ": " in t.get_text() for t in ax3_id.texts)
+    plt.close(fig3_id)
+
+    fig3p, ax3p, d3p = compare_enrichment_map(
+        comp,
+        level="module",
+        sector_size="proportional",
+        min_cluster_size=2,
+        label_repel=False,
+        show=False,
+        return_data=True,
+    )
+    assert isinstance(fig3p, plt.Figure)
+    sec_p = d3p["sectors"]
+    for (_, tid), grp in sec_p.groupby(["database", "term_id"]):
+        spans = grp["theta2"] - grp["theta1"]
+        assert float(spans.sum()) == pytest.approx(360.0)
+    # At least one pathway in _modular_gsea_2tp has asymmetric Day 1 vs Week 1 NES
+    assert not np.allclose(sec_p["theta2"] - sec_p["theta1"], 180.0)
+    plt.close(fig3p)
 
     # 4. Drill-down & group_by="module"
     first_mod = comp.module_table["module_id"].iloc[0]
@@ -513,3 +561,89 @@ def test_merge_modules_custom_themes_and_plotting():
         comp.merge_modules({"A": [orig_ids[0]], "B": [orig_ids[0]]})
     with pytest.raises(ValueError, match="Unknown module"):
         comp.merge_modules({"A": ["M999"]})
+
+
+def test_module_balanced_fdr_nes_selection_and_similarity_layout():
+    # 3 disconnected modules:
+    # - Big module A (12 terms, genes G0..G19)
+    # - Small module B (2 terms, shares 3 genes with A so weak similarity < min_similarity)
+    # - Small module C (2 terms, completely orthogonal genes Z0..Z19)
+    gene_sets = {}
+    rows_t1, rows_t2 = [], []
+    base_a = [f"G{i}" for i in range(20)]
+    for i in range(12):
+        tid = f"A{i}"
+        gene_sets[("GO", tid)] = set(base_a[:15] + [f"GA_{i}_{j}" for j in range(2)])
+        # Make A10 have very strong combined |NES| * -log10(FDR), and A11 weak
+        if i == 10:
+            nes1, fdr1 = 3.2, 1e-8
+        elif i == 11:
+            nes1, fdr1 = 0.6, 0.04
+        else:
+            nes1, fdr1 = 1.4 + 0.05 * i, 1e-3
+        rows_t1.append(
+            {"database": "GO", "Term": tid, "Description": f"Alpha pathway {i}", "NES": nes1, "p.adjust": fdr1, "TermSize": 17}
+        )
+        rows_t2.append(
+            {"database": "GO", "Term": tid, "Description": f"Alpha pathway {i}", "NES": nes1 * 0.9, "p.adjust": fdr1, "TermSize": 17}
+        )
+
+    # Module B shares 3 genes (G0, G1, G2) with A, but below min_similarity=0.45
+    base_b = ["G0", "G1", "G2"] + [f"B{i}" for i in range(14)]
+    for i in range(2):
+        tid = f"B{i}"
+        gene_sets[("GO", tid)] = set(base_b[:15] + [f"GB_{i}"])
+        rows_t1.append(
+            {"database": "GO", "Term": tid, "Description": f"Beta pathway {i}", "NES": 2.0, "p.adjust": 1e-4, "TermSize": 16}
+        )
+        rows_t2.append(
+            {"database": "GO", "Term": tid, "Description": f"Beta pathway {i}", "NES": 1.8, "p.adjust": 1e-4, "TermSize": 16}
+        )
+
+    # Module C is completely orthogonal
+    base_c = [f"Z{i}" for i in range(16)]
+    for i in range(2):
+        tid = f"C{i}"
+        gene_sets[("GO", tid)] = set(base_c[:15] + [f"GC_{i}"])
+        rows_t1.append(
+            {"database": "GO", "Term": tid, "Description": f"Gamma pathway {i}", "NES": -2.1, "p.adjust": 1e-4, "TermSize": 16}
+        )
+        rows_t2.append(
+            {"database": "GO", "Term": tid, "Description": f"Gamma pathway {i}", "NES": -1.9, "p.adjust": 1e-4, "TermSize": 16}
+        )
+
+    comp = prepare_comparative_enrichment(
+        {"T1": pd.DataFrame(rows_t1), "T2": pd.DataFrame(rows_t2)},
+        condition_order=["T1", "T2"],
+        gene_sets=gene_sets,
+        build_network=True,
+        similarity="jaccard",
+        min_similarity=0.45,
+        cluster_method="mcl",
+    )
+
+    # 1. Similarity-driven layout: centroid(A) should be closer to centroid(B) than to centroid(C)
+    pos = comp.node_positions
+    cent_a = pos.loc[[("GO", f"A{i}") for i in range(12)]].mean(axis=0).to_numpy()
+    cent_b = pos.loc[[("GO", f"B{i}") for i in range(2)]].mean(axis=0).to_numpy()
+    cent_c = pos.loc[[("GO", f"C{i}") for i in range(2)]].mean(axis=0).to_numpy()
+    assert float(np.linalg.norm(cent_a - cent_b)) < float(np.linalg.norm(cent_a - cent_c))
+
+    # 2. level="module" with default max_terms_per_module=10 caps A to 10 while keeping all of B & C
+    fig, _, data = compare_enrichment_map(
+        comp,
+        level="module",
+        label_repel=False,
+        show=False,
+        return_data=True,
+    )
+    displayed = set(data["displayed_terms"])
+    # Small modules B and C are completely preserved
+    assert ("GO", "B0") in displayed and ("GO", "B1") in displayed
+    assert ("GO", "C0") in displayed and ("GO", "C1") in displayed
+    # Oversized module A is capped at 10; strong A10 is kept, weakest A11 is dropped
+    a_shown = [k for k in displayed if k[1].startswith("A")]
+    assert len(a_shown) == 10
+    assert ("GO", "A10") in displayed
+    assert ("GO", "A11") not in displayed
+    plt.close(fig)

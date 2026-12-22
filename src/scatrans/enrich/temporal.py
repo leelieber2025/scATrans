@@ -742,15 +742,101 @@ class EnrichmentComparison:
             components.append(sorted(component))
         if len(components) > 1:
             components.sort(key=lambda x: (-len(x), x[0]))
-            columns = int(np.ceil(np.sqrt(len(components))))
+            m = len(components)
             largest = len(components[0])
-            for number, component in enumerate(components):
+            comp_coords = []
+            comp_radii = np.zeros(m, dtype=float)
+            comp_unions = []
+            for idx, component in enumerate(components):
                 coords = positions[component]
                 coords = coords - coords.mean(axis=0)
                 extent = max(float(np.ptp(coords, axis=0).max()), 1e-9)
-                coords = coords / extent * np.sqrt(len(component) / largest)
-                center = np.array([number % columns, -(number // columns)]) * 1.8
-                positions[component] = coords + center
+                scale_c = np.sqrt(len(component) / largest) if len(component) > 1 else 0.18
+                coords = coords / extent * scale_c if len(component) > 1 else np.zeros((1, 2))
+                comp_coords.append(coords)
+                r_c = (
+                    float(np.linalg.norm(coords, axis=1).max())
+                    if len(component) > 1
+                    else 0.14
+                )
+                comp_radii[idx] = max(r_c, 0.14)
+                comp_unions.append(frozenset().union(*(sets[i] for i in component)))
+
+            # Build continuous inter-component similarity matrix (gene-union + max pairwise sim)
+            comp_sim = np.eye(m, dtype=float)
+            for a in range(m):
+                ga = comp_unions[a]
+                for b in range(a + 1, m):
+                    gb = comp_unions[b]
+                    inter = len(ga & gb)
+                    union = len(ga | gb)
+                    jacc = inter / union if union else 0.0
+                    ovl = inter / min(len(ga), len(gb)) if min(len(ga), len(gb)) else 0.0
+                    s_gene = 0.5 * (jacc + ovl)
+                    s_pair = float(sim[np.ix_(components[a], components[b])].max())
+                    val = 0.5 * s_gene + 0.5 * s_pair
+                    comp_sim[a, b] = comp_sim[b, a] = val
+
+            # Classical MDS on dissimilarity D = 1 - comp_sim so similar modules sit closer
+            dist_mat = np.clip(1.0 - comp_sim, 0.0, 1.0)
+            np.fill_diagonal(dist_mat, 0.0)
+            has_sim_variation = float(np.ptp(dist_mat[np.triu_indices(m, k=1)])) > 1e-6
+            if m == 2:
+                gap = max(comp_radii[0] + comp_radii[1] + 0.45, 0.8 + 1.4 * dist_mat[0, 1])
+                centers = np.array([[-0.5 * gap, 0.0], [0.5 * gap, 0.0]], dtype=float)
+            elif has_sim_variation:
+                d2 = dist_mat**2
+                h_mat = np.eye(m) - np.ones((m, m)) / m
+                gram = -0.5 * (h_mat @ d2 @ h_mat)
+                eigvals, eigvecs = np.linalg.eigh(gram)
+                order_ev = np.argsort(eigvals)[::-1]
+                eigvals = eigvals[order_ev]
+                eigvecs = eigvecs[:, order_ev]
+                centers = np.zeros((m, 2), dtype=float)
+                for dim in range(2):
+                    if dim < m and eigvals[dim] > 1e-9:
+                        centers[:, dim] = eigvecs[:, dim] * np.sqrt(eigvals[dim])
+                # If 1D or degenerate, add small golden-angle perturbation to break ties
+                if np.ptp(centers[:, 1]) < 1e-6:
+                    angles_g = np.arange(m, dtype=float) * 2.399963229728653
+                    centers[:, 1] += 0.25 * np.sin(angles_g)
+                # Scale MDS coordinates to match component radii
+                avg_r = float(np.mean(comp_radii))
+                span_c = max(float(np.ptp(centers, axis=0).max()), 1e-6)
+                target_span = max(2.8 * avg_r * np.sqrt(m), 2.2)
+                centers = centers / span_c * target_span
+            else:
+                # All components completely orthogonal: organic golden-angle spiral by size
+                angles_g = np.arange(m, dtype=float) * 2.399963229728653
+                avg_r = float(np.mean(comp_radii))
+                radii_g = (1.35 * avg_r + 0.35) * np.sqrt(np.arange(m, dtype=float) + 0.35)
+                centers = np.column_stack((radii_g * np.cos(angles_g), radii_g * np.sin(angles_g)))
+
+            # Relax overlaps while gently preserving similarity-driven proximity
+            for _ in range(150):
+                moved = False
+                for a in range(m):
+                    for b in range(a + 1, m):
+                        delta = centers[b] - centers[a]
+                        dist = float(np.hypot(delta[0], delta[1]))
+                        # Higher similarity allows slightly closer placement; unrelated stay farther
+                        sim_ab = comp_sim[a, b]
+                        min_gap = (comp_radii[a] + comp_radii[b]) * (1.42 - 0.22 * sim_ab) + 0.18
+                        if dist < min_gap:
+                            direction = (
+                                delta / dist
+                                if dist > 1e-9
+                                else np.array([np.cos(a + b + 0.5), np.sin(a + b + 0.5)])
+                            )
+                            shift = 0.5 * (min_gap - dist + 1e-4) * direction
+                            centers[a] -= shift
+                            centers[b] += shift
+                            moved = True
+                if not moved:
+                    break
+
+            for idx, component in enumerate(components):
+                positions[component] = comp_coords[idx] + centers[idx]
             positions -= positions.mean(axis=0)
         module_columns = ["module_id", "module_name"]
         for table_name in ("term_table", "transition_table"):
