@@ -624,8 +624,8 @@ def compare_enrichment_map(
         span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
         vis_radii = (
             span
-            * 0.042
-            * min(1.0, np.sqrt(64 / max(len(vis_sizes), 1)))
+            * 0.045
+            * min(1.0, np.sqrt(80 / max(len(vis_sizes), 1)))
             * size_factor
             * np.sqrt(node_scale)
         )
@@ -675,8 +675,8 @@ def compare_enrichment_map(
             span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
             vis_radii = (
                 span
-                * 0.042
-                * min(1.0, np.sqrt(64 / max(len(vis_sizes), 1)))
+                * 0.045
+                * min(1.0, np.sqrt(80 / max(len(vis_sizes), 1)))
                 * size_factor
                 * np.sqrt(node_scale)
             )
@@ -789,6 +789,7 @@ def compare_enrichment_map(
         module_colors = {
             m: plt.get_cmap("Pastel1")(i % 9) for i, m in enumerate(sorted(set(nodes.module_id)))
         }
+        any_trimmed_module = False
         for panel, axis in enumerate(axes):
             module_annotations = []
             if show_modules and comp.metadata.get("network", {}).get("cluster_method") not in {
@@ -799,6 +800,10 @@ def compare_enrichment_map(
                 mod_groups_list = list(nodes.loc[visible].groupby("module_id", sort=True))
                 mod_groups_list.sort(
                     key=lambda item: (-module_total_counts.get(str(item[0]), len(item[1])), str(item[0]))
+                )
+                max_mod_total = max(
+                    (module_total_counts.get(str(mid), len(g)) for mid, g in mod_groups_list),
+                    default=1,
                 )
                 max_mod_labels = (
                     len(mod_groups_list)
@@ -811,6 +816,12 @@ def compare_enrichment_map(
                 global_center = all_mod_centers.mean(axis=0) if len(all_mod_centers) else np.zeros(2)
                 for m_rank, (module_id, group) in enumerate(mod_groups_list):
                     coords = group[["x", "y"]].to_numpy(dtype=float)
+                    n_shown = len(group)
+                    n_total = module_total_counts.get(str(module_id), n_shown)
+                    is_trimmed = n_total > n_shown
+                    if is_trimmed:
+                        any_trimmed_module = True
+                    size_ratio = np.sqrt(n_total / max(max_mod_total, 1))
                     pad = max(float(group.radius.max()) * 1.85, span * 0.022)
                     if len(coords) >= 2:
                         centered = coords - coords.mean(axis=0)
@@ -832,16 +843,41 @@ def compare_enrichment_map(
                         width = 2.0 * a0 * scale
                         height = 2.0 * b0 * scale
                         angle = float(np.degrees(np.arctan2(u1[1], u1[0])))
+                        base_mc = np.array(to_rgb(module_colors[module_id]), dtype=float)
+                        dark_edge = tuple(np.clip(base_mc * 0.62, 0.0, 1.0))
+                        hull_alpha = 0.24 + 0.16 * size_ratio if level == "module" else 0.28
+                        hull_lw = (0.65 + 1.35 * size_ratio) if level == "module" else 0.6
                         patch = Ellipse(center, width=width, height=height, angle=angle)
                         patch.set(
                             facecolor=module_colors[module_id],
-                            edgecolor=module_colors[module_id],
-                            linewidth=0.6,
-                            alpha=0.28,
+                            edgecolor=dark_edge if is_trimmed else module_colors[module_id],
+                            linewidth=hull_lw,
+                            alpha=hull_alpha,
                             zorder=0,
                         )
                         axis.add_patch(patch)
-                        mod_rad = 0.5 * max(width, height)
+                        if is_trimmed:
+                            # Concentric outer dashed halo scales with collapsed family mass
+                            # so oversized pathway families stand out visually at a glance.
+                            halo_mult = 1.0 + 0.16 * float(np.log1p(n_total / max(n_shown, 1)))
+                            outer_halo = Ellipse(
+                                center,
+                                width=width * halo_mult,
+                                height=height * halo_mult,
+                                angle=angle,
+                            )
+                            outer_halo.set(
+                                facecolor=module_colors[module_id],
+                                edgecolor=dark_edge,
+                                linestyle="--",
+                                linewidth=0.95 + 0.75 * size_ratio,
+                                alpha=0.14 + 0.08 * size_ratio,
+                                zorder=-1,
+                            )
+                            axis.add_patch(outer_halo)
+                            mod_rad = 0.5 * max(width, height) * halo_mult
+                        else:
+                            mod_rad = 0.5 * max(width, height)
                     else:
                         center = coords[0]
                         mod_rad = pad
@@ -1194,6 +1230,17 @@ def compare_enrichment_map(
                         label=f"{size} genes",
                     )
                 )
+        if any_trimmed_module:
+            legend.append(
+                Line2D(
+                    [],
+                    [],
+                    color="#6B7280",
+                    linestyle="--",
+                    linewidth=1.2,
+                    label="Outer dashed halo: trimmed super-module",
+                )
+            )
         if created and node_style == "facet":
             fig.legend(
                 handles=legend,
