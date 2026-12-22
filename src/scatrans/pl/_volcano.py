@@ -126,9 +126,41 @@ def comet_plot(
         residual_col = _resolve_results_column(
             df, UNSPLICED_EXCESS_RESIDUAL_COL, LEGACY_VELOCITY_RESIDUAL_COL, required=False
         )
+
+        # Determine color/size score column: prefer active_score when finite; if all-NaN
+        # (e.g. external de=DataFrame skipped internal DE), fall back to transcription_support
+        # or the bias-corrected unspliced residual so comet_plot still renders meaningfully.
+        color_col = "active_score"
+        cbar_label = "Active score"
+        has_active_score = (
+            isinstance(df, pd.DataFrame)
+            and "active_score" in df.columns
+            and bool(np.isfinite(pd.to_numeric(df["active_score"], errors="coerce")).any())
+        )
+        if not has_active_score and isinstance(df, pd.DataFrame) and not df.empty:
+            if (
+                "transcription_support" in df.columns
+                and np.isfinite(pd.to_numeric(df["transcription_support"], errors="coerce")).any()
+            ):
+                color_col = "transcription_support"
+                cbar_label = "Transcription support (z)"
+                logger.warning(
+                    "comet_plot: 'active_score' is missing or all-NaN (e.g. external DE "
+                    "table); mapping point color/size to 'transcription_support'."
+                )
+            elif residual_col is not None and residual_col in df.columns:
+                color_col = residual_col
+                cbar_label = "Unspliced residual"
+                logger.warning(
+                    "comet_plot: 'active_score' is missing or all-NaN; mapping point "
+                    "color/size to %r.",
+                    residual_col,
+                )
+
+        required_cols = list(dict.fromkeys(["logFC", residual_col, color_col]))
         placeholder = _placeholder_for_unplottable(
             df,
-            ["logFC", residual_col, "active_score"],
+            required_cols,
             ax=ax,
             figsize=figsize,
             dpi=dpi,
@@ -151,12 +183,10 @@ def comet_plot(
             raise ValueError("s must be positive.")
 
         plot_df = df.copy()
-        for c in ["logFC", residual_col, "active_score"]:
+        for c in required_cols:
             if c in plot_df.columns:
                 plot_df[c] = pd.to_numeric(plot_df[c], errors="coerce")
-        plot_df = plot_df.replace([np.inf, -np.inf], np.nan).dropna(
-            subset=["logFC", residual_col, "active_score"]
-        )
+        plot_df = plot_df.replace([np.inf, -np.inf], np.nan).dropna(subset=required_cols)
 
         if positive_logfc_only:
             plot_df = plot_df[plot_df["logFC"] > 0].copy()
@@ -179,8 +209,8 @@ def comet_plot(
                 return fig, ax, plot_df
             return fig, ax
 
-        # Sort ascending by active_score so top active drivers are always drawn on top.
-        plot_df = plot_df.sort_values("active_score", ascending=True)
+        # Sort ascending by score column so top drivers are always drawn on top.
+        plot_df = plot_df.sort_values(color_col, ascending=True)
 
         if ax is None:
             fig, ax = plt.subplots(figsize=figsize, dpi=dpi, constrained_layout=True)
@@ -195,10 +225,13 @@ def comet_plot(
             sizes = np.full(len(plot_df), float(s) * point_scale)
             sizes = np.clip(sizes, min(float(s), float(min_size)), max_size)
         else:
-            score_vals = np.clip(
-                pd.to_numeric(plot_df["active_score"], errors="coerce").fillna(0).to_numpy(float),
-                0.0,
-                None,
+            raw_score_vals = (
+                pd.to_numeric(plot_df[color_col], errors="coerce").fillna(0).to_numpy(float)
+            )
+            score_vals = (
+                np.clip(raw_score_vals, 0.0, None)
+                if color_col == "active_score"
+                else np.abs(raw_score_vals)
             )
             hi = float(np.nanpercentile(score_vals, 98)) if score_vals.size > 1 else 1.0
             lo = float(np.nanmin(score_vals)) if score_vals.size > 0 else 0.0
@@ -208,7 +241,7 @@ def comet_plot(
             sizes = np.clip(sizes, min_size, max_size)
 
         _register_scat_colormaps()
-        scores_arr = plot_df["active_score"].to_numpy(dtype=float)
+        scores_arr = plot_df[color_col].to_numpy(dtype=float)
         has_neg = bool(np.nanmin(scores_arr) < 0)
         resolved_cmap = (
             cmap
@@ -246,9 +279,9 @@ def comet_plot(
         ax.axvline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.6, alpha=0.7, zorder=1)
 
         label_pool = plot_df
-        if min_label_score is not None and "active_score" in label_pool.columns:
-            label_pool = label_pool[label_pool["active_score"] >= float(min_label_score)]
-        top_genes = label_pool.nlargest(top_n, "active_score")
+        if min_label_score is not None and color_col in label_pool.columns:
+            label_pool = label_pool[label_pool[color_col] >= float(min_label_score)]
+        top_genes = label_pool.nlargest(top_n, color_col)
         # Crisp highlight ring on labeled top drivers so they stand out cleanly
         if not top_genes.empty and "edgecolors" not in extra_scatter:
             top_pos = plot_df.index.get_indexer(top_genes.index)
@@ -300,7 +333,7 @@ def comet_plot(
 
         cbar = fig.colorbar(scatter, ax=ax, shrink=0.55, pad=0.03, aspect=22)
         cbar.set_label(
-            "Active score",
+            cbar_label,
             fontsize=max(6.5, fontsize - 0.5),
             rotation=270,
             labelpad=11,

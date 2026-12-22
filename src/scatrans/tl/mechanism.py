@@ -303,6 +303,7 @@ def annotate_mechanism_class(
     # warning if no unit-matched residual column exists.
     n_demoted_by_uncertainty = 0
     uncertainty_gate_skipped_reason: str | None = None
+    uncertainty_conf_scale: np.ndarray | None = None
     if (
         uncertainty_z_threshold is not None
         and uncertainty_z_threshold > 0
@@ -339,6 +340,11 @@ def annotate_mechanism_class(
             n_demoted_by_uncertainty = int(demote.sum())
             if n_demoted_by_uncertainty > 0:
                 label[demote] = "ambiguous"
+            # Discount confidence proportionally to min(1, |z| / threshold); NaN/invalid SE -> 0.
+            uncertainty_conf_scale = np.zeros(len(df), dtype=float)
+            uncertainty_conf_scale[se_valid] = np.clip(
+                z_unc[se_valid] / float(uncertainty_z_threshold), 0.0, 1.0
+            )
 
     # Low reliability: do not assign transcription- or stabilization-driven labels.
     n_hard_suppressed = 0
@@ -361,7 +367,10 @@ def annotate_mechanism_class(
     df[CLASS_COL] = label
 
     # confidence: how far past the threshold, squashed to (0,1], times reliability
+    # and discounted by min(1, |z_unc| / uncertainty_z_threshold) when uncertainty gating ran.
     conf = np.clip(np.abs(support) / (class_threshold + 1.0), 0.0, 1.0) * reliability
+    if uncertainty_conf_scale is not None:
+        conf = conf * uncertainty_conf_scale
     conf[~up_ok] = np.nan
 
     # Induction-confound flag: strong induction inflates FALSE stabilization at a

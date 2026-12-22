@@ -447,17 +447,21 @@ def test_uncertainty_gate_with_abnorm_residual_and_nan_se():
     )
     out, diag = scat.annotate_mechanism_class(df, uncertainty_z_threshold=1.96)
     assert diag["residual_col"] == "unspliced_excess_residual_abnorm"
-    # noisy_pos/noisy_neg have |raw_resid|/se = 0.02 < 1.96 -> demoted to ambiguous
+    # noisy_pos/noisy_neg have |raw_resid|/se = 0.02 < 1.96 -> demoted to ambiguous & discounted conf
     assert out.loc["noisy_pos", "mechanism_class"] == "ambiguous"
     assert out.loc["noisy_neg", "mechanism_class"] == "ambiguous"
-    # nan_se must NOT bypass the uncertainty gate
+    assert out.loc["noisy_pos", "mechanism_confidence"] < 0.05
+    assert out.loc["noisy_neg", "mechanism_confidence"] < 0.05
+    # nan_se must NOT bypass the uncertainty gate and gets confidence 0.0
     assert out.loc["nan_se", "mechanism_class"] == "ambiguous"
-    # true_pos has |raw_resid|/se = 10 >= 1.96 -> remains transcription-driven
+    assert out.loc["nan_se", "mechanism_confidence"] == 0.0
+    # true_pos has |raw_resid|/se = 10 >= 1.96 -> remains transcription-driven with high conf
     assert out.loc["true_pos", "mechanism_class"] == "transcription-driven"
+    assert out.loc["true_pos", "mechanism_confidence"] > 0.5
 
 
-def test_partition_external_de_dataframe_sets_active_score_nan():
-    """When de=DataFrame skips internal DE, active_score is NaN rather than a partial 1-leg score."""
+def test_partition_external_de_dataframe_sets_active_score_nan_and_comet_plot_falls_back():
+    """External de=DataFrame sets active_score=NaN; comet_plot falls back instead of empty plot."""
     adata = _make_us_adata(n_cells_per_group=40, n_genes=60, seed=5)
     de = pd.DataFrame(
         {"logFC": np.full(adata.n_vars, 1.5), "p_adj": np.full(adata.n_vars, 0.001)},
@@ -465,6 +469,9 @@ def test_partition_external_de_dataframe_sets_active_score_nan():
     )
     res = scat.partition_de_by_mechanism(adata, de=de)
     assert res.gene_table["active_score"].isna().all()
+    fig, _ax, plot_df = scat.pl.comet_plot(res.gene_table, show=False, return_data=True)
+    plt.close(fig)
+    assert len(plot_df) == adata.n_vars
 
 
 def test_pseudoreplication_warning_accurate_when_fallback_or_missing():

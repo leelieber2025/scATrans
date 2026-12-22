@@ -20,13 +20,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Added sparse-safe delta-method standard error estimation (`unspliced_excess_se`)
     and `uncertainty_z_threshold` (default `1.96`) in `annotate_mechanism_class` /
     `partition_de_by_mechanism` so genes whose residual is within sampling noise
-    stay `ambiguous` rather than receiving hard labels from relative MAD scaling alone.
-- **Sample-level permutation calibration & `block_col` validation**:
-  - `program_mechanism_permutation_calibrated` now accepts `sample_col` and
-    `permute_unit` (`"auto"`, `"sample"`, `"cell"`), permuting condition labels at the
-    sample level when biological replicates are nested within condition, warning on
-    small permutation spaces (e.g., 3 vs 3 samples = 20 combinations), and skipping
-    redundant internal DE recomputation when a frozen `de=` DataFrame is supplied.
+    (or whose SE is `NaN`) stay `ambiguous` rather than receiving hard labels from
+    relative MAD scaling alone, with unit-matched gating when
+    `unspliced_excess_residual_abnorm` is used and proportional confidence discounting
+    (`min(1, |z| / threshold)`; `0.0` when SE is `NaN`).
+- **Sample-level & paired-donor permutation calibration & `block_col` validation**:
+  - `program_mechanism_permutation_calibrated` now accepts `sample_col`,
+    `paired_replicates` (default `False`, matching MixedLM), and `permute_unit`
+    (`"auto"`, `"sample"`, `"cell"`):
+    - Unpaired (`paired_replicates=False`): permutes condition labels at the sample
+      level (treating reused sample names across conditions such as `rep1/rep2/rep3`
+      as independent `(condition, sample)` units instead of guessing pairing).
+    - Paired (`paired_replicates=True`): flips `target_group` ↔ `reference_group`
+      labels per donor as a whole (`2^K` sign-flips), preserving donor-by-condition
+      sample variance.
+    - Cell-level fallback (when `sample_col` is omitted or `permute_unit="cell"`):
+      emits a clear warning.
+    - Warns on small permutation spaces (e.g., 3 vs 3 samples = 20 combinations) and
+      skips redundant internal DE recomputation when a frozen `de=` DataFrame is
+      supplied (setting `active_score` to `NaN` instead of a partial 1-leg score;
+      `pl.comet_plot` automatically falls back to `transcription_support` /
+      `unspliced_excess_residual` when `active_score` is all `NaN`).
   - Passing a `block_col` nested within `groupby` now raises `ValueError` instead of
     silently returning `p=1, null_sd=0`.
 - **Pseudoreplication warning & ORA default universe**:
