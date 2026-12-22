@@ -24,13 +24,16 @@ layers. Scope and deprecated composite discovery ranking: {doc}`../faq`.
 | `induction_matched` | `False` | When `True` and `gene_sets=` is set, also run {func}`~scatrans.program_mechanism_induction_matched` → `result.programs_induction_matched`. |
 | `mechanism_preset` | `None` | Forwarded to {func}`~scatrans.annotate_mechanism_class` (e.g. `"high_precision"`). |
 | `flag_induction_confound` | `True` | Forwarded; high-induction stabilization calls get `induction_confounded` + lower confidence. |
+| `gamma_method` | `None` | Forwarded to `active_score`: `"empirical_bayes"` on cell-level, `"heuristic_shrink"` on pseudobulk (or explicit `"raw"`, `"robust_median"`). |
+| `uncertainty_z_threshold` | `1.96` | Forwarded to {func}`~scatrans.annotate_mechanism_class`: demotes hard labels with `|residual|/SE < threshold` (or `NaN` SE) to `ambiguous` and discounts confidence. |
 | `suppress_hard_labels_when_unreliable` | `True` | At low regime reliability, hard gene classes → `ambiguous`. |
 
 **Program absolute placement** (separate call; not a partition kwarg;
 package 0.11.x):
 {func}`~scatrans.program_mechanism_permutation_calibrated` — requires frozen
-`de=`. Returns per program: `n_genes`, `observed_mean`, `null_mean`, `null_sd`,
-`calibrated` ($=$ observed − null), `p_perm` (Phipson–Smyth),
+`de=`; pass `sample_col=` (and `paired_replicates=True` for paired donors) when
+replicates exist. Returns per program: `n_genes`, `observed_mean`, `null_mean`,
+`null_sd`, `calibrated` ($=$ observed − null), `p_perm` (Phipson–Smyth),
 `n_perm_effective`, and optional `z`. Usual absolute-placement report:
 `calibrated` (+ `null_mean`); `p_perm` / `z` as needed. Use after partition
 for an absolute mechanism-axis zero (see {doc}`../user_guide/workflow`,
@@ -51,7 +54,7 @@ low-level scorers). The convenience entry points `partition_de_by_mechanism` /
 | `use_mixed_model` + `sample_col` | both | `False` | cell-level LMM with sample random intercept; needs ≥4 samples/group; `logFC` = sample-mean-of-means (not LMM coef); **incompatible with** `use_memento_de` |
 | `use_memento_de` | both | `False` | method-of-moments cell-level DE (raw integer counts required); **incompatible with** `use_mixed_model` |
 | `use_permutation` + `n_perm` + `perm_de_backend` | `active_score` | `False` / `100` / `"same"` | permutation FDR on unspliced excess; `perm_de_backend="fast"` trades accuracy for speed |
-| `gamma_method` | `active_score` | `"heuristic_shrink"` | `"heuristic_shrink"`, `"robust_median"`, `"empirical_bayes"` (hierarchical, recommended for small reference groups), `"raw"` |
+| `gamma_method` | `active_score` / `active_score_simple` / `partition_de_by_mechanism` | `None` (`"auto"`) | `None`/`"auto"` (`"empirical_bayes"` cell-level, `"heuristic_shrink"` pseudobulk), `"empirical_bayes"`, `"heuristic_shrink"`, `"robust_median"`, `"raw"` |
 | `bias_correction` | `active_score` | `"huber_length_intron"` | `"huber_length_intron"` or `"none"` |
 | `mode` | `active_score` | `"heuristic"` | `"heuristic"` or `"advanced"` (scVelo moments smoothing) |
 

@@ -166,22 +166,25 @@ zero — `transcription_support` is standardized genome-wide, while any gene set
 has its own length / intron / expression composition.
 
 **Construction.** Let $m$ be the mean `transcription_support` of the program’s
-members. When `sample_col` identifies biological replicates nested within
-condition, condition labels are permuted at the **sample** level (with
-`permute_unit="auto"` or `"sample"`), preventing false positives from
-inter-sample variation; note that with small sample counts the discrete
-permutation space is limited (for example, 3 samples per group yields only
-$\binom{6}{3} = 20$ distinct assignments, imposing a comparatively high
-p-value lower bound). When no `sample_col` is given (or for paired designs
-where each donor spans both conditions), labels in `obs[groupby]` are permuted
-across cells (optionally **within** a crossed `block_col` stratum such as batch
-or paired donor; passing a `block_col` nested inside `groupby` raises
-`ValueError`). Each replicate is pushed through the **identical** residual
-chain as the observation — same frozen DE table (internal DE is skipped),
-residual estimator, gene-structure bias correction, robust-z, and gene
-universe — yielding replicate means $m_b^\*$. Membership is taken from the
-observed run and never recomputed (a precomputed `de=` is required; otherwise
-the null absorbs DE-selection noise). Then
+members. When `sample_col` is given with `paired_replicates=False` (default),
+condition labels are permuted at the **sample** level (reused sample names
+across conditions such as `rep1/rep2/rep3` are treated as independent
+`(condition, sample)` units), preventing false positives from inter-sample
+variation; note that with small sample counts the discrete permutation space is
+limited (for example, 3 samples per group yields only $\binom{6}{3} = 20$
+distinct assignments, imposing a comparatively high p-value lower bound). When
+`paired_replicates=True`, each paired donor’s `target_group` and
+`reference_group` labels are swapped **as a whole** with probability $0.5$
+($2^K$ sign-flips for $K$ paired donors), preserving within-donor
+sample-level variance. When `sample_col` is omitted (or `permute_unit="cell"`),
+labels in `obs[groupby]` are permuted across cells with a warning (optionally
+**within** a crossed `block_col` stratum such as batch; passing a `block_col`
+nested inside `groupby` raises `ValueError`). Each replicate is pushed through
+the **identical** residual chain as the observation — same frozen DE table
+(internal DE is skipped), residual estimator, gene-structure bias correction,
+robust-z, and gene universe — yielding replicate means $m_b^\*$. Membership is
+taken from the observed run and never recomputed (a precomputed `de=` is
+required; otherwise the null absorbs DE-selection noise). Then
 
 $$\mathrm{calibrated} = m - \overline{m^\*},\qquad
 \mathrm{null\_sd} = \mathrm{sd}_b(m_b^\*).$$
@@ -226,7 +229,7 @@ $n_{\mathrm{perm}}$ run (package default 200; manuscript uses a finer grid).
 
 ### Limitations
 
-Two limitations follow directly from the construction. First, residual magnitudes are data-adaptive within a run: use them for mechanism annotation and within-run visualization among DE-selected genes, not as a substitute DE discovery score or as absolute cross-run units. Optional residual permutation FDR (Step 4) calibrates residual magnitude under a conditional null; gene-list membership remains DE-defined. Program-level calibration removes a gene set’s structural offset under label exchangeability but still depends on capture regime and design (prefer biological replicates / `block_col` when available). Second, the replicate-aware guarantees above depend on the availability of biological replicates. When replicates are unavailable, scATrans provides cell-level backends (Supplementary Methods, Mode B), but the resulting p-values are subject to pseudoreplication and permutation at the cell level cannot correct it; such residual calibrations should be regarded as exploratory only.
+Two limitations follow directly from the construction. First, residual magnitudes are data-adaptive within a run: use them for mechanism annotation and within-run visualization among DE-selected genes, not as a substitute DE discovery score or as absolute cross-run units. Optional residual permutation FDR (Step 4) calibrates residual magnitude under a conditional null; gene-list membership remains DE-defined. Program-level calibration removes a gene set’s structural offset under label exchangeability but still depends on capture regime and design (prefer `sample_col=` with sample-level or paired-donor permutation when biological replicates are available). Second, the replicate-aware guarantees above depend on the availability of biological replicates. When replicates are unavailable, scATrans provides cell-level backends (Supplementary Methods, Mode B), but the resulting p-values are subject to pseudoreplication and permutation at the cell level cannot correct it; such residual calibrations should be regarded as exploratory only.
 
 ## Supplementary Methods
 

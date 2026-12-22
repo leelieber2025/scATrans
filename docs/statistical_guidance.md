@@ -50,8 +50,10 @@ you are new to scATrans, start with {doc}`quickstart` and
    from **mechanism** residual if both appear.
 4. For program claims: prefer induction-matched tests when induction varies;
    for **absolute** placement report `calibrated` (and `null_mean`) from
-   `program_mechanism_permutation_calibrated` (frozen `de=`, package default
-   `n_perm=200`, optional `block_col`), not the raw program mean alone.
+   `program_mechanism_permutation_calibrated` (frozen `de=`, `sample_col=`
+   when biological replicates exist, `paired_replicates=True` for paired
+   donors, package default `n_perm=200`, optional crossed `block_col`), not
+   the raw program mean alone.
    A transcriptional control should approach zero after calibration if the
    offset correction is working.
 5. If `use_permutation=True` (gene-wise residual FDR), note the **conditional**
@@ -76,7 +78,7 @@ calibration is a separate API.
 | 1. Primary | `partition_de_by_mechanism(...)` | `PartitionResult`: `selected`, `gene_table`, `programs`, `regime`, `meta`; optional `programs_induction_matched` |
 | 1b. Optional detection | `add_nascent_score=True` on partition (or standalone `nascent_activity_score`) | `nascent_poisson_z`, `de_reproducible` / `de_repro_frac` — **detection only**, not mechanism |
 | 1c. Optional programs | `gene_sets=` / `induction_matched=True` | competitive and induction-controlled program tables (relative) |
-| 1d. Absolute placement | `program_mechanism_permutation_calibrated(..., de=frozen_de)` | `calibrated`, `null_mean`, `p_perm` (program-level) |
+| 1d. Absolute placement | `program_mechanism_permutation_calibrated(..., de=frozen_de, sample_col=...)` | `calibrated`, `null_mean`, `p_perm` (program-level) |
 | 2. Enrich / plot | ORA on `result.selected` (not on `mechanism_class` subsets); plots on residual / DE columns | enrichment table; figures |
 
 **Lower-level / pure DE path:**
