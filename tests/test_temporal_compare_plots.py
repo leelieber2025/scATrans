@@ -633,6 +633,9 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
     fig, _, data = compare_enrichment_map(
         comp,
         level="module",
+        color_by="condition",
+        condition_colors={"T1": "#3C5488", "T2": "#E64B35"},
+        sector_size="proportional",
         label_repel=False,
         show=False,
         return_data=True,
@@ -646,4 +649,7 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
     assert len(a_shown) == 10
     assert ("GO", "A10") in displayed
     assert ("GO", "A11") not in displayed
+    # Distinct condition colors produce different RGBs for T1 vs T2 sectors
+    sec_a10 = data["sectors"].query("term_id == 'A10'").set_index("condition")
+    assert sec_a10.loc["T1", "color"] != sec_a10.loc["T2", "color"]
     plt.close(fig)

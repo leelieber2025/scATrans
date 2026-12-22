@@ -13,7 +13,7 @@ from copy import deepcopy
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.patches import Circle, Ellipse, PathPatch, Wedge
 from matplotlib.path import Path
@@ -54,9 +54,18 @@ STATE_COLORS = {
     "Missing": "#FFFFFF",
 }
 _DB_BORDER_PALETTE = ("#2B2D42", "#7A5230", "#4A5859", "#5B4B6B", "#6B705C")
+_CONDITION_PALETTE = (
+    "#3C5488",
+    "#E64B35",
+    "#00A087",
+    "#F39B7F",
+    "#8491B4",
+    "#91D1C2",
+    "#7E6148",
+)
 
 
-def _draw_sector_key(fig, order, fontsize, bbox):
+def _draw_sector_key(fig, order, fontsize, bbox, condition_colors=None):
     """Draw a compact diagrammatic key showing condition sector orientation."""
     key_ax = fig.add_axes(bbox)
     key_ax.set_aspect("equal")
@@ -67,19 +76,24 @@ def _draw_sector_key(fig, order, fontsize, bbox):
         else:
             t1 = 90 - (sector + 1) * 360 / n_cond
             t2 = 90 - sector * 360 / n_cond
+        fc = (
+            condition_colors[cond]
+            if condition_colors is not None and cond in condition_colors
+            else ("#F2F3F5" if sector % 2 == 0 else "#E3E6EA")
+        )
         key_ax.add_patch(
             Wedge(
                 (0, 0),
-                0.42,
+                0.44,
                 t1,
                 t2,
-                facecolor="#F2F3F5" if sector % 2 == 0 else "#E3E6EA",
-                edgecolor="#555555",
-                linewidth=0.7,
+                facecolor=fc,
+                edgecolor="white" if condition_colors is not None else "#555555",
+                linewidth=0.9 if condition_colors is not None else 0.7,
             )
         )
         mid = np.radians(0.5 * (t1 + t2))
-        x_t, y_t = 0.56 * np.cos(mid), 0.56 * np.sin(mid)
+        x_t, y_t = 0.58 * np.cos(mid), 0.58 * np.sin(mid)
         ha = "left" if np.cos(mid) > 0.25 else "right" if np.cos(mid) < -0.25 else "center"
         va = "bottom" if np.sin(mid) > 0.25 else "top" if np.sin(mid) < -0.25 else "center"
         key_ax.text(
@@ -88,8 +102,13 @@ def _draw_sector_key(fig, order, fontsize, bbox):
             str(cond),
             ha=ha,
             va=va,
-            fontsize=max(fontsize - 1.5, 6.5),
-            color="#333333",
+            fontsize=max(fontsize - 1.2, 7.0),
+            color="#222222",
+            fontweight="medium" if condition_colors is not None else "normal",
+        )
+    if condition_colors is not None:
+        key_ax.add_patch(
+            Circle((0, 0), 0.44, facecolor="none", edgecolor="#333333", linewidth=0.75)
         )
     key_ax.set_xlim(-1.45, 1.45)
     key_ax.set_ylim(-1.05, 1.05)
@@ -295,6 +314,7 @@ def compare_enrichment_map(
     node_style="split",
     sector_size="equal",
     color_by=None,
+    condition_colors=None,
     size_by="gene_set_size",
     similarity=None,
     gene_set_mode=None,
@@ -376,11 +396,13 @@ def compare_enrichment_map(
     elif sector_size_norm != "equal":
         raise ValueError("sector_size must be 'equal' or 'proportional'")
     if (
-        color_by not in {None, "NES", "neg_log10_fdr", "neg_log10_pval", "neg_log10_p"}
+        color_by
+        not in {None, "NES", "neg_log10_fdr", "neg_log10_pval", "neg_log10_p", "condition"}
         or size_by != "gene_set_size"
     ):
         raise ValueError(
-            "Use color_by in {None, 'NES', 'neg_log10_fdr', 'neg_log10_pval'} and size_by='gene_set_size'"
+            "Use color_by in {None, 'NES', 'neg_log10_fdr', 'neg_log10_pval', 'condition'} "
+            "and size_by='gene_set_size'"
         )
     if color_by in {"neg_log10_pval", "neg_log10_p"}:
         if p_type is None:
@@ -501,17 +523,66 @@ def compare_enrichment_map(
             else {}
         )
     visible_set = set(visible)
-    if resolved_color_by == "NES":
+    resolved_cond_colors: dict[str, str] | None = None
+    if resolved_color_by == "condition":
+        if isinstance(condition_colors, dict):
+            resolved_cond_colors = {
+                c: str(condition_colors.get(c, _CONDITION_PALETTE[i % len(_CONDITION_PALETTE)]))
+                for i, c in enumerate(order)
+            }
+        elif isinstance(condition_colors, (list, tuple)):
+            resolved_cond_colors = {
+                c: str(condition_colors[i % len(condition_colors)])
+                for i, c in enumerate(order)
+            }
+        else:
+            resolved_cond_colors = {
+                c: _CONDITION_PALETTE[i % len(_CONDITION_PALETTE)] for i, c in enumerate(order)
+            }
+        if analysis_type == "ora":
+            fdr_arr = comp.fdr_matrix.to_numpy(dtype=float)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                s_arr = np.where(
+                    np.isfinite(fdr_arr), -np.log10(np.clip(fdr_arr, 1e-300, 1.0)), np.nan
+                )
+        else:
+            s_arr = np.abs(comp.nes_matrix.to_numpy(dtype=float))
+        finite = s_arr[np.isfinite(s_arr)]
+        lo = float(finite.min()) if finite.size else 0.0
+        hi = max(float(finite.max()), lo + 1e-6) if finite.size else 1.0
+        color_bounds = (lo, hi)
+        cbar_label = ""
+    elif resolved_color_by == "NES":
         values = comp.nes_matrix.to_numpy(dtype=float)
         finite = values[np.isfinite(values)]
-        limit = max(float(np.abs(finite).max()), 1e-6) if len(finite) else 1.0
-        if vmin is not None or vmax is not None:
-            limit = max(
-                abs(vmin if vmin is not None else vmax), abs(vmax if vmax is not None else vmin)
-            )
-            if not np.isfinite(limit) or limit <= 0:
-                raise ValueError("Color bounds must define a finite positive symmetric range")
-        color_bounds = (-limit, limit)
+        if vmin is not None and vmax is not None:
+            lo, hi = float(vmin), float(vmax)
+            if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+                raise ValueError("Color bounds must define a finite increasing range")
+            color_bounds = (lo, hi)
+        elif (
+            vmin is None
+            and vmax is None
+            and finite.size
+            and (float(finite.min()) > 0.0 or float(finite.max()) < 0.0)
+        ):
+            d_lo, d_hi = float(finite.min()), float(finite.max())
+            pad_c = max((d_hi - d_lo) * 0.08, 0.05)
+            lo = max(0.0, d_lo - pad_c) if d_lo > 0 else d_lo - pad_c
+            hi = min(0.0, d_hi + pad_c) if d_hi < 0 else d_hi + pad_c
+            if cmap is None:
+                resolved_cmap = "YlOrRd" if d_lo > 0 else "Blues_r"
+            color_bounds = (lo, hi)
+        else:
+            limit = max(float(np.abs(finite).max()), 1e-6) if len(finite) else 1.0
+            if vmin is not None or vmax is not None:
+                limit = max(
+                    abs(vmin if vmin is not None else vmax),
+                    abs(vmax if vmax is not None else vmin),
+                )
+                if not np.isfinite(limit) or limit <= 0:
+                    raise ValueError("Color bounds must define a finite positive symmetric range")
+            color_bounds = (-limit, limit)
         cbar_label = "NES"
     else:
         fdr_arr = comp.fdr_matrix.to_numpy(dtype=float)
@@ -543,12 +614,19 @@ def compare_enrichment_map(
         vis_idx = np.array([key_to_idx[k] for k in visible], dtype=int)
         vis_pos = pos[vis_idx].copy()
         vis_sizes = sizes[vis_idx]
+        sqrt_vis = np.sqrt(vis_sizes)
+        lo_sv, hi_sv = float(sqrt_vis.min()), float(sqrt_vis.max())
+        size_factor = (
+            np.ones_like(sqrt_vis)
+            if np.isclose(lo_sv, hi_sv)
+            else 0.52 + 0.48 * (sqrt_vis - lo_sv) / (hi_sv - lo_sv)
+        )
         span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
         vis_radii = (
             span
-            * 0.032
-            * min(1.0, np.sqrt(36 / max(len(vis_sizes), 1)))
-            * np.sqrt(vis_sizes / max(float(vis_sizes.max()), 1.0))
+            * 0.042
+            * min(1.0, np.sqrt(64 / max(len(vis_sizes), 1)))
+            * size_factor
             * np.sqrt(node_scale)
         )
         # Gently separate overlapping module centroids so modules inside a large
@@ -597,9 +675,9 @@ def compare_enrichment_map(
             span = max(float(np.ptp(vis_pos, axis=0).max()), 1.0)
             vis_radii = (
                 span
-                * 0.030
-                * min(1.0, np.sqrt(36 / max(len(vis_sizes), 1)))
-                * np.sqrt(vis_sizes / max(float(vis_sizes.max()), 1.0))
+                * 0.042
+                * min(1.0, np.sqrt(64 / max(len(vis_sizes), 1)))
+                * size_factor
                 * np.sqrt(node_scale)
             )
         from scipy.spatial import cKDTree
@@ -684,8 +762,9 @@ def compare_enrichment_map(
                 fig.subplots_adjust(bottom=0.16, top=0.88, wspace=0.10)
             else:
                 fig.subplots_adjust(bottom=0.16, top=0.92)
-        scalar = plt.cm.ScalarMappable(norm=norm, cmap=color_map)
-        fig.colorbar(scalar, ax=axes, shrink=0.5, pad=0.03, label=cbar_label)
+        if resolved_color_by != "condition":
+            scalar = plt.cm.ScalarMappable(norm=norm, cmap=color_map)
+            fig.colorbar(scalar, ax=axes, shrink=0.5, pad=0.03, label=cbar_label)
         dbs = sorted(set(nodes.index.get_level_values("database")))
         styles = {
             db: (
@@ -873,7 +952,9 @@ def compare_enrichment_map(
                         st = comp.status_matrix.loc[key, condition]
                         if st == "Missing":
                             raw_weights.append(0.0)
-                        elif resolved_color_by == "NES":
+                        elif resolved_color_by == "NES" or (
+                            resolved_color_by == "condition" and analysis_type != "ora"
+                        ):
                             v = comp.nes_matrix.loc[key, condition]
                             raw_weights.append(abs(float(v)) if pd.notna(v) else 0.0)
                         else:
@@ -922,13 +1003,28 @@ def compare_enrichment_map(
                             -np.log10(max(float(fdr_val), 1e-300)) if pd.notna(fdr_val) else np.nan
                         )
                     )
-                    color = (
-                        "white"
-                        if status == "Missing"
-                        else "#DDDDDD"
-                        if mask_nonsignificant and status == "Not significant"
-                        else color_map(norm(metric_val))
-                    )
+                    if status == "Missing":
+                        color = "white"
+                    elif mask_nonsignificant and status == "Not significant":
+                        color = "#DDDDDD"
+                    elif resolved_color_by == "condition" and resolved_cond_colors is not None:
+                        base_rgb = np.array(to_rgb(resolved_cond_colors[condition]), dtype=float)
+                        strength_v = (
+                            abs(float(nes))
+                            if (analysis_type != "ora" and pd.notna(nes))
+                            else (
+                                -np.log10(max(float(fdr_val), 1e-300))
+                                if pd.notna(fdr_val)
+                                else color_bounds[0]
+                            )
+                        )
+                        t_int = float(np.clip(norm(strength_v), 0.0, 1.0))
+                        # Modulate intensity in [0.48, 1.0] so hue stays unmistakably distinct
+                        alpha_blend = 0.48 + 0.52 * t_int
+                        rgb = base_rgb * alpha_blend + (1.0 - alpha_blend)
+                        color = tuple(np.clip(rgb, 0.0, 1.0))
+                    else:
+                        color = color_map(norm(metric_val))
                     hatch = "///" if status == "Missing" else None
                     if theta2 - theta1 > 1e-6:
                         patch = Wedge(
@@ -938,7 +1034,7 @@ def compare_enrichment_map(
                             theta2,
                             facecolor=color,
                             edgecolor="#888888" if status == "Missing" else "white",
-                            linewidth=0.35 if status == "Missing" else 0.45,
+                            linewidth=0.35 if status == "Missing" else (0.70 if level == "module" else 0.45),
                             hatch=hatch,
                             zorder=3,
                         )
@@ -958,6 +1054,7 @@ def compare_enrichment_map(
                             face_rgba,
                         )
                     )
+                border_lw = 0.55 if (level == "module" or len(visible) > 45) else 0.95
                 axis.add_patch(
                     Circle(
                         (node.x, node.y),
@@ -965,7 +1062,7 @@ def compare_enrichment_map(
                         facecolor="none",
                         edgecolor=db_colors[key[0]] if distinguish_database else "#444444",
                         linestyle=styles[key[0]] if distinguish_database else "-",
-                        lw=1.15,
+                        lw=border_lw,
                         zorder=4,
                     )
                 )
@@ -1116,7 +1213,13 @@ def compare_enrichment_map(
                 ncol=min(3, max(1, len(legend))),
             )
             if len(order) >= 2:
-                _draw_sector_key(fig, order, fontsize, [0.68, 0.025, 0.22, 0.13])
+                _draw_sector_key(
+                    fig,
+                    order,
+                    fontsize,
+                    [0.68, 0.025, 0.22, 0.13],
+                    condition_colors=resolved_cond_colors,
+                )
         else:
             axes[0].legend(
                 handles=legend,
@@ -1132,7 +1235,7 @@ def compare_enrichment_map(
             else:
                 text = "Left → right: " if len(order) == 2 else "Clockwise from top: "
                 prop_note = (
-                    f" · Sector angle proportional to {'|NES|' if resolved_color_by == 'NES' else f'-log10({sig_label})'}"
+                    f" · Sector angle proportional to {'|NES|' if (resolved_color_by == 'NES' or (resolved_color_by == 'condition' and analysis_type != 'ora')) else f'-log10({sig_label})'}"
                     if sector_size_norm == "proportional"
                     else ""
                 )
