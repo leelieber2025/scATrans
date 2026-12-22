@@ -251,6 +251,7 @@ def _select_module_balanced_terms(
     nodes: pd.DataFrame,
     comp: EnrichmentComparison,
     max_terms_per_module: int,
+    min_terms_per_module: int = 3,
 ) -> tuple[list[tuple[str, str]], dict[str, int]]:
     """Select up to ``max_terms_per_module`` terms per module using combined FDR and NES.
 
@@ -266,7 +267,7 @@ def _select_module_balanced_terms(
     selected_set: set[tuple[str, str]] = set()
     has_strength = "strength" in nodes.columns
     max_mod_n = max(module_total_counts.values(), default=0)
-    min_keep = min(3, max_terms_per_module)
+    min_keep = min(min_terms_per_module, max_terms_per_module)
     for m_keys in mod_members.values():
         n_m = len(m_keys)
         if max_mod_n <= max_terms_per_module:
@@ -320,6 +321,10 @@ def compare_enrichment_map(
     terms=None,
     level="term",
     max_terms_per_module=None,
+    min_terms_per_module=3,
+    module_spacing=1.38,
+    node_spacing=None,
+    node_border_width=None,
     module_edge_cutoff=0.1,
     node_style="split",
     sector_size="equal",
@@ -437,6 +442,20 @@ def compare_enrichment_map(
         or max_terms_per_module < 1
     ):
         raise ValueError("max_terms_per_module must be a positive integer or None")
+    if (
+        isinstance(min_terms_per_module, bool)
+        or not isinstance(min_terms_per_module, int)
+        or min_terms_per_module < 1
+    ):
+        raise ValueError("min_terms_per_module must be a positive integer")
+    if not np.isfinite(module_spacing) or float(module_spacing) <= 0:
+        raise ValueError("module_spacing must be a positive finite number")
+    if node_spacing is not None and (not np.isfinite(node_spacing) or float(node_spacing) <= 0):
+        raise ValueError("node_spacing must be a positive finite number or None")
+    if node_border_width is not None and (
+        not np.isfinite(node_border_width) or float(node_border_width) < 0
+    ):
+        raise ValueError("node_border_width must be a nonnegative finite number or None")
     if label_top_n is not None and (
         isinstance(label_top_n, bool) or not isinstance(label_top_n, int) or label_top_n < 0
     ):
@@ -524,7 +543,11 @@ def compare_enrichment_map(
         ]
     if effective_max_per_module is not None and len(visible):
         visible, module_total_counts = _select_module_balanced_terms(
-            visible, nodes, comp, effective_max_per_module
+            visible,
+            nodes,
+            comp,
+            effective_max_per_module,
+            min_terms_per_module=min_terms_per_module,
         )
     else:
         module_total_counts = (
@@ -642,6 +665,7 @@ def compare_enrichment_map(
         from scipy.spatial import cKDTree
 
         # 1. Relax intra-module node overlaps first so each module's true footprint is known.
+        resolved_node_spacing = 1.48 if node_spacing is None else float(node_spacing)
         vis_mods = nodes.iloc[vis_idx]["module_id"].astype(str).to_numpy()
         uniq_mods = list(dict.fromkeys(vis_mods))
         mod_local = {m_id: np.where(vis_mods == m_id)[0] for m_id in uniq_mods}
@@ -656,7 +680,7 @@ def compare_enrichment_map(
                     for b in range(a + 1, len(idxs)):
                         delta = sub_p[b] - sub_p[a]
                         dist = float(np.hypot(delta[0], delta[1]))
-                        req_n = 1.48 * (sub_r[a] + sub_r[b])
+                        req_n = resolved_node_spacing * (sub_r[a] + sub_r[b])
                         if dist < req_n:
                             direction = (
                                 delta / dist
@@ -696,7 +720,7 @@ def compare_enrichment_map(
                     for b in range(a + 1, len(uniq_mods)):
                         delta = m_centers[b] - m_centers[a]
                         dist = float(np.hypot(delta[0], delta[1]))
-                        req = 1.38 * (m_radii[a] + m_radii[b])
+                        req = float(module_spacing) * (m_radii[a] + m_radii[b])
                         if dist < req:
                             direction = (
                                 delta / dist
@@ -752,13 +776,14 @@ def compare_enrichment_map(
         # Query only nearby pairs; checking all pairs repeatedly is costly at 500 terms.
         from scipy.spatial import cKDTree
 
-        for _ in range(0 if reuse_geometry or not len(pos) else 100):
+        resolved_term_spacing = 1.35 if node_spacing is None else float(node_spacing)
+        for _ in range(0 if (reuse_geometry and node_spacing is None) or not len(pos) else 100):
             moved = False
             nearby = sorted(cKDTree(pos).query_pairs(float(radii.max()) * 2.7))
             for i, j in nearby:
                 delta = pos[i] - pos[j]
                 distance = np.linalg.norm(delta)
-                required = 1.35 * (radii[i] + radii[j])
+                required = resolved_term_spacing * (radii[i] + radii[j])
                 if distance < required:
                     direction = delta / distance if distance > 1e-12 else np.array([1.0, 0.0])
                     shift = direction * (required - distance) * 0.51
@@ -1107,7 +1132,11 @@ def compare_enrichment_map(
                             face_rgba,
                         )
                     )
-                border_lw = 0.55 if (level == "module" or len(visible) > 45) else 0.95
+                border_lw = (
+                    float(node_border_width)
+                    if node_border_width is not None
+                    else (0.55 if (level == "module" or len(visible) > 45) else 0.95)
+                )
                 axis.add_patch(
                     Circle(
                         (node.x, node.y),

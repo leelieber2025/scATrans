@@ -420,14 +420,21 @@ fig, ax, msc_data = scat.pl.compare_module_scatter(
     comp_mod, top_n=20, top_n_labels=10, color_by="delta", return_data=True,
 )
 
-# 4. Module-balanced enrichment map (preserves all modules; caps oversized ones
-#    by combined FDR + |NES|, with similarity-driven inter-module layout) + drill-down
+# 4. Module-balanced enrichment map (preserves all modules; scales displayed nodes
+#    sublinearly by module size using combined FDR + |NES|, with tunable spacing) + drill-down
 fig, ax, mmap_data = scat.pl.compare_enrichment_map(
     comp_mod,
     level="module",
     max_terms_per_module=10,
+    min_terms_per_module=3,
     min_cluster_size=3,
+    color_by="condition",
     sector_size="proportional",
+    module_spacing=1.38,       # increase (e.g. 1.6-1.8) for wider gaps between modules
+    node_spacing=1.48,         # spacing between circles inside each module
+    node_scale=1.0,            # scale circle radii (>1 larger, <1 smaller)
+    node_border_width=0.55,    # outer circle stroke width
+    label_top_n=10,            # number of module callout labels
     return_data=True,
 )
 fig, ax = scat.pl.compare_lollipop_plot(comp_mod, module="M1", top_n=12, show_delta=True)

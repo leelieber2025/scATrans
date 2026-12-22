@@ -653,3 +653,21 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
     sec_a10 = data["sectors"].query("term_id == 'A10'").set_index("condition")
     assert sec_a10.loc["T1", "color"] != sec_a10.loc["T2", "color"]
     plt.close(fig)
+
+    # 3. Tunable spacing, border width, and min_terms_per_module parameters
+    fig_wide, _, data_wide = compare_enrichment_map(
+        comp,
+        level="module",
+        max_terms_per_module=10,
+        min_terms_per_module=2,
+        module_spacing=2.0,
+        node_spacing=1.7,
+        node_border_width=0.4,
+        label_repel=False,
+        show=False,
+        return_data=True,
+    )
+    span_default = float(np.ptp(data["nodes"].loc[data["displayed_terms"], ["x", "y"]].to_numpy(), axis=0).max())
+    span_wide = float(np.ptp(data_wide["nodes"].loc[data_wide["displayed_terms"], ["x", "y"]].to_numpy(), axis=0).max())
+    assert span_wide >= span_default
+    plt.close(fig_wide)
