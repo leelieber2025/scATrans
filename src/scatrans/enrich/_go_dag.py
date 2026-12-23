@@ -10,9 +10,14 @@ from __future__ import annotations
 import gzip
 import math
 import re
+import sys
 from collections import Counter
 from functools import lru_cache
-from importlib import resources
+
+if sys.version_info >= (3, 10):
+    from importlib.resources import files as _pkg_files
+else:
+    from importlib_resources import files as _pkg_files
 
 _GO_ID_RE = re.compile(r"GO:\d{7}")
 
@@ -73,7 +78,7 @@ def _load_go_dag() -> tuple[
     terms: dict[str, tuple[str, int, int, tuple[str, ...], str]] = {}
     alt_map: dict[str, str] = {}
     ns_counts: dict[str, int] = {"BP": 0, "MF": 0, "CC": 0}
-    data_ref = resources.files("scatrans.data").joinpath("go_dag.tsv.gz")
+    data_ref = _pkg_files("scatrans").joinpath("data", "go_dag.tsv.gz")
     with data_ref.open("rb") as raw_fh, gzip.open(raw_fh, "rt", encoding="utf-8") as fh:
         next(fh, None)  # skip header
         for line in fh:
