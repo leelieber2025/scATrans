@@ -29,11 +29,14 @@ from ._style import (
     _DEFAULT_FIGSIZE,
     _DEFAULT_FONTSIZE,
     _DEFAULT_TOP_N_RANK,
+    _format_p,
     _gene_label_fontsize,
+    _marker_scale,
     _prettify_column_label,
     _rasterize_kwargs,
     _resolve_display_params,
     _style_context_if,
+    _sub_fs,
     setup_ax,
 )
 from ._utils import (
@@ -50,6 +53,21 @@ def _bar_label_nonzero(v: Any) -> str:
     """Bar count label: blank for zero (avoids cluttering empty segments)."""
     n = int(round(abs(float(v))))
     return "" if n == 0 else str(n)
+
+
+def _hide_cramped_bar_labels(ax, labelled: list) -> None:
+    """Hide centered segment labels that are taller than their bar segment."""
+    fig = ax.figure
+    if not labelled or not hasattr(fig, "draw_without_rendering"):
+        return
+    fig.draw_without_rendering()
+    renderer = fig._get_renderer()
+    for bars, texts in labelled:
+        for bar, text in zip(bars, texts):
+            if not text.get_text():
+                continue
+            if text.get_window_extent(renderer).height > bar.get_window_extent().height:
+                text.set_visible(False)
 
 
 _DE_SUMMARY_UP_ALIASES = ("up", "n_up", "nup", "num_up", "nUp")
@@ -177,7 +195,7 @@ def de_summary_barplot(
     >>> scat.pl.de_summary_barplot(cmp, mode="stacked", sort_by="total")
     >>> scat.pl.de_summary_barplot(cmp.summary, mode="diverging")
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         if hasattr(summary, "summary") and isinstance(summary.summary, pd.DataFrame):
             summary = summary.summary
         figsize, dpi, fontsize, _ = _resolve_display_params(
@@ -220,7 +238,10 @@ def de_summary_barplot(
 
         # Widen automatically for many groups so tilted labels don't collide
         # (same idea as enrich_barplot's height-scaling for many terms).
-        auto_figsize = (max(figsize[0], 0.5 * len(df) + 1.8), figsize[1])
+        auto_figsize = (
+            max(figsize[0], (0.5 * len(df) + 1.8) * min(1.0, fontsize / 10)),
+            figsize[1],
+        )
 
         if ax is None:
             fig, ax = plt.subplots(figsize=auto_figsize, dpi=dpi, constrained_layout=True)
@@ -229,10 +250,11 @@ def de_summary_barplot(
             fig = ax.figure
             _created_fig = False
 
+        segment_labels: list = []
         x = np.arange(len(df))
         labels = [str(i) for i in df.index]
         bar_kw = {"edgecolor": bar_edgecolor, "linewidth": bar_edgewidth, "zorder": 3}
-        label_kw = {"fontsize": max(7, fontsize - 2), "padding": 2, "color": INK}
+        label_kw = {"fontsize": _sub_fs(fontsize, 2), "padding": 2, "color": INK}
 
         if mode_norm == "stacked":
             up_bars = ax.bar(x, df["up"], bar_width, label="Up-regulated", color=up_color, **bar_kw)
@@ -248,20 +270,21 @@ def de_summary_barplot(
             if show_values:
                 up_txt_color = _contrast_text_color(up_color)
                 down_txt_color = _contrast_text_color(down_color)
-                ax.bar_label(
+                up_texts = ax.bar_label(
                     up_bars,
                     labels=[_bar_label_nonzero(v) for v in df["up"]],
                     label_type="center",
-                    fontsize=max(6.5, fontsize - 2),
+                    fontsize=_sub_fs(fontsize, 2),
                     color=up_txt_color,
                 )
-                ax.bar_label(
+                down_texts = ax.bar_label(
                     down_bars,
                     labels=[_bar_label_nonzero(v) for v in df["down"]],
                     label_type="center",
-                    fontsize=max(6.5, fontsize - 2),
+                    fontsize=_sub_fs(fontsize, 2),
                     color=down_txt_color,
                 )
+                segment_labels = [(up_bars, up_texts), (down_bars, down_texts)]
                 totals = (df["up"] + df["down"]).to_numpy(dtype=float)
                 max_tot = (
                     float(np.nanmax(totals)) if totals.size and np.isfinite(totals).any() else 1.0
@@ -275,7 +298,7 @@ def de_summary_barplot(
                         f"{int(round(total))}",
                         ha="center",
                         va="bottom",
-                        fontsize=max(6.5, fontsize - 1.5),
+                        fontsize=_sub_fs(fontsize, 1.5),
                         fontweight="normal",
                         color=INK,
                     )
@@ -321,7 +344,7 @@ def de_summary_barplot(
             labels,
             rotation=35 if rotate_x else 0,
             ha="right" if rotate_x else "center",
-            fontsize=max(6.5, fontsize - 1.5),
+            fontsize=_sub_fs(fontsize, 1.5),
         )
         ax.set_ylabel("Number of DE genes", fontsize=fontsize)
         if title:
@@ -334,7 +357,7 @@ def de_summary_barplot(
         if mode_norm in ("stacked", "diverging", "grouped"):
             legend_kw = {
                 "frameon": False,
-                "fontsize": max(6.5, fontsize - 1.5),
+                "fontsize": _sub_fs(fontsize, 1.5),
                 "handlelength": 0.9,
                 "handletextpad": 0.4,
             }
@@ -342,12 +365,13 @@ def de_summary_barplot(
                 ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0), **legend_kw)
             else:
                 ax.legend(loc=legend_loc, **legend_kw)
-        setup_ax(ax, labelsize=fontsize, ticksize=max(6.5, fontsize - 1.5), grid=False)
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5), grid=False)
         ax.margins(x=max(0.04, 0.6 / max(len(df), 1)))
         if show_values:
             ax.margins(y=0.14)
         if mode_norm != "diverging":
             ax.set_ylim(bottom=0)
+        _hide_cramped_bar_labels(ax, segment_labels)
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         return fig, ax
@@ -459,7 +483,7 @@ def group_stat_plot(
     """
     from scipy import stats as _spstats
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         figsize, dpi, fontsize, _ = _resolve_display_params(
             context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
         )
@@ -558,14 +582,14 @@ def group_stat_plot(
                         [x[idx], x[idx]],
                         [q25, q75],
                         color="#222222",
-                        lw=3.2,
+                        lw=3.2 * _marker_scale(fontsize) ** 0.5,
                         solid_capstyle="round",
                         zorder=4,
                     )
                     ax.scatter(
                         [x[idx]],
                         [med],
-                        s=18,
+                        s=18 * _marker_scale(fontsize),
                         facecolor="white",
                         edgecolor="#222222",
                         linewidth=0.75,
@@ -630,7 +654,7 @@ def group_stat_plot(
                 ax.scatter(
                     xi + jitter,
                     v,
-                    s=point_size,
+                    s=point_size * _marker_scale(fontsize),
                     color=c if kind_norm == "strip" else INK,
                     alpha=point_alpha,
                     edgecolors="none",
@@ -718,14 +742,14 @@ def group_stat_plot(
                 ax.plot(
                     [x1, x1, x2, x2], [y, y + h, y + h, y], color="black", linewidth=0.65, zorder=5
                 )
-                label = _signif_stars(p_c) if sig_format == "stars" else f"P = {p_c:.2g}"
+                label = _signif_stars(p_c) if sig_format == "stars" else _format_p(p_c)
                 ax.text(
                     (x1 + x2) / 2,
                     y + h + span * 0.01,
                     label,
                     ha="center",
                     va="bottom",
-                    fontsize=max(6.5, fontsize - 2),
+                    fontsize=_sub_fs(fontsize, 2),
                     color="black",
                     zorder=5,
                 )
@@ -743,6 +767,9 @@ def group_stat_plot(
             ax.set_ylim(top=y0 + len(valid_pairs) * step + step)
 
         ax.set_xticks(x)
+        group_labels = [
+            lbl.replace("_", " ") if lbl in MECHANISM_CLASS_COLORS else lbl for lbl in group_labels
+        ]
         tick_labels = (
             [f"{lbl}\n(n={len(v)})" for lbl, v in zip(group_labels, values)]
             if show_n
@@ -753,7 +780,7 @@ def group_stat_plot(
             tick_labels,
             rotation=35 if rotate_x else 0,
             ha="right" if rotate_x else "center",
-            fontsize=max(6.5, fontsize - 1.5),
+            fontsize=_sub_fs(fontsize, 1.5),
         )
         ax.set_ylabel(
             ylabel if ylabel is not None else _prettify_column_label(value_col), fontsize=fontsize
@@ -765,7 +792,7 @@ def group_stat_plot(
                 fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
                 pad=6,
             )
-        setup_ax(ax, labelsize=fontsize, ticksize=max(6.5, fontsize - 1.5), grid=False)
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5), grid=False)
         ax.margins(x=max(0.04, 0.6 / max(len(groups), 1)))
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
@@ -860,7 +887,7 @@ def composition_barplot(
     ...     gene_table, groupby="cell_type", hue="mechanism_class",
     ... )
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         figsize, dpi, fontsize, _ = _resolve_display_params(
             context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
         )
@@ -914,7 +941,10 @@ def composition_barplot(
         else:
             face_colors = palette(palette_name, n=len(hues))
 
-        auto_figsize = (max(figsize[0], 0.5 * len(groups) + 1.8), figsize[1])
+        auto_figsize = (
+            max(figsize[0], (0.5 * len(groups) + 1.8) * min(1.0, fontsize / 10)),
+            figsize[1],
+        )
         if ax is None:
             fig, ax = plt.subplots(figsize=auto_figsize, dpi=dpi, constrained_layout=True)
             _created_fig = True
@@ -924,7 +954,11 @@ def composition_barplot(
 
         x = np.arange(len(groups))
         bottom = np.zeros(len(groups))
-        for h_raw, h, c in zip(hues, hue_labels, face_colors):
+        segment_labels: list = []
+        shown_labels = [
+            h.replace("_", " ") if h in MECHANISM_CLASS_COLORS else h for h in hue_labels
+        ]
+        for h_raw, h, c in zip(hues, shown_labels, face_colors):
             vals = plot_df[h_raw].to_numpy(dtype=float)
             bars = ax.bar(
                 x,
@@ -942,46 +976,57 @@ def composition_barplot(
                     seg_labels = [f"{v:.0f}%" if v >= min_label_pct else "" for v in vals]
                 else:
                     seg_labels = [_bar_label_nonzero(v) for v in vals]
-                ax.bar_label(
+                seg_texts = ax.bar_label(
                     bars,
                     labels=seg_labels,
                     label_type="center",
-                    fontsize=max(6, fontsize - 3),
+                    fontsize=_sub_fs(fontsize, 3),
                     color=_contrast_text_color(c),
                 )
+                segment_labels.append((bars, seg_texts))
             bottom += vals
 
         ax.set_xticks(x)
+        tilt = len(groups) > 4 or max(len(str(g)) for g in groups) > 10
         ax.set_xticklabels(
-            [str(g) for g in groups], rotation=45, ha="right", fontsize=max(7, fontsize - 2)
+            [str(g) for g in groups],
+            rotation=35 if tilt else 0,
+            ha="right" if tilt else "center",
+            fontsize=_sub_fs(fontsize, 1.5),
         )
         ax.set_ylabel(ylab, fontsize=fontsize)
         if normalize:
             ax.set_ylim(0, 100)
         if title:
-            ax.set_title(title, fontsize=fontsize + 1, fontweight="bold", pad=8)
+            ax.set_title(
+                title,
+                fontsize=fontsize + 0.5,
+                fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
+                pad=6,
+            )
 
         if legend_loc == "outside":
             ax.legend(
                 frameon=False,
-                fontsize=max(7, fontsize - 1),
+                fontsize=_sub_fs(fontsize, 1),
                 loc="upper left",
                 bbox_to_anchor=(1.02, 1.0),
                 handlelength=0.9,
                 handletextpad=0.4,
-                title=hue,
-                title_fontsize=max(7, fontsize - 1),
+                title=_prettify_column_label(hue),
+                title_fontsize=_sub_fs(fontsize, 1),
             )
         else:
             ax.legend(
                 frameon=False,
-                fontsize=max(7, fontsize - 1),
+                fontsize=_sub_fs(fontsize, 1),
                 loc=legend_loc,
                 handlelength=0.9,
                 handletextpad=0.4,
             )
-        setup_ax(ax, labelsize=fontsize, ticksize=max(7, fontsize - 2), grid=False)
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 2), grid=False)
         ax.margins(x=max(0.04, 0.6 / max(len(groups), 1)))
+        _hide_cramped_bar_labels(ax, segment_labels)
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         if return_table:
@@ -1015,11 +1060,17 @@ def active_score_rankplot(
     For richer single-gene context prefer `pl.comet_plot` or `pl.volcano_plot`.
     """
     logger.info("Generating active score rank plot...")
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         _fs0 = float(fontsize)
         _fig0 = figsize if figsize is not None else (6.0, max(3.5, 0.32 * int(top_n)))
         _fig0, dpi, fontsize, label_fontsize = _resolve_display_params(
-            context, figsize=_fig0, dpi=dpi, fontsize=_fs0, label_fontsize=label_fontsize
+            context,
+            figsize=_fig0,
+            dpi=dpi,
+            fontsize=_fs0,
+            label_fontsize=label_fontsize,
+            default_figsize=(6.0, max(3.5, 0.32 * int(top_n))),
+            single_column=True,
         )
         figsize = _fig0
 
@@ -1101,7 +1152,7 @@ def active_score_rankplot(
                 f"{val:.2f}",
                 va="center",
                 ha=ha,
-                fontsize=max(6.0, fontsize - 2),
+                fontsize=_sub_fs(fontsize, 2),
                 color=INK,
             )
 
@@ -1114,7 +1165,7 @@ def active_score_rankplot(
             pad=6,
             fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
         )
-        setup_ax(ax, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5))
         ax.xaxis.grid(True, linestyle=":", color="#E0E0E0", alpha=0.85, zorder=0)
         ax.set_axisbelow(True)
         # Apply explicit y-tick label_fontsize AFTER setup_ax so it is never overwritten.

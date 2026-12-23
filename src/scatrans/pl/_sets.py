@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import warnings
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -18,7 +17,10 @@ from ._style import (
     _DEFAULT_DPI,
     _DEFAULT_FIGSIZE,
     _DEFAULT_FONTSIZE,
+    _marker_scale,
+    _resolve_display_params,
     _style_context_if,
+    _sub_fs,
     setup_ax,
 )
 from ._utils import _empty_placeholder_fig, _save_and_maybe_show
@@ -31,7 +33,7 @@ def enrich_upsetplot(
     cluster_col: str | None = None,
     pval_cutoff: float = 0.05,
     min_count: int = 1,
-    max_terms: int = 40,
+    max_terms: int | None = None,
     title: str = "Enriched Term Overlap (UpSet-style)",
     set_color: str = BLUE,
     intersection_color: str = TEAL,
@@ -40,10 +42,11 @@ def enrich_upsetplot(
     line_color: str = "#666666",
     figsize: tuple[float, float] = (8.5, 4.8),
     dpi: int = _DEFAULT_DPI,
-    fontsize: int = _DEFAULT_FONTSIZE,
+    fontsize: float = _DEFAULT_FONTSIZE,
     save_path: str | None = None,
     show: bool = True,
     use_style: bool = False,
+    context: str | None = None,
 ):
     """
     UpSet-style plot for term overlap across clusters/groups (compareCluster style).
@@ -72,10 +75,16 @@ def enrich_upsetplot(
         Only terms with p.adjust (or similar) < cutoff are considered "enriched" for this plot.
     min_count : int
         Minimum gene count in the enrichment row to include the term.
-    max_terms : int
-        Cap on total unique terms considered (keeps plot readable).
+    max_terms : int or None
+        Optional cap on unique terms, keeping the most shared ones. Default
+        ``None`` counts every significant term: the panels show *counts*, so a cap
+        makes set and intersection sizes smaller than they really are (a warning
+        is logged when that happens).
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
+        figsize, dpi, fontsize, _ = _resolve_display_params(
+            context, figsize=figsize, dpi=dpi, fontsize=fontsize, default_figsize=(8.5, 4.8)
+        )
         if enrich_df is None or (hasattr(enrich_df, "empty") and enrich_df.empty):
             fig, ax = _empty_placeholder_fig("No enrichment data for upset")
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
@@ -138,7 +147,14 @@ def enrich_upsetplot(
         all_terms = set()
         for s in term_sets.values():
             all_terms.update(s)
-        if len(all_terms) > max_terms:
+        if max_terms is not None and len(all_terms) > max_terms:
+            logger.warning(
+                "enrich_upsetplot: max_terms=%d keeps only %d of %d terms; "
+                "displayed set and intersection sizes are truncated.",
+                max_terms,
+                max_terms,
+                len(all_terms),
+            )
             # keep the most frequent across sets
             from collections import Counter
 
@@ -173,22 +189,21 @@ def enrich_upsetplot(
         inter_sizes = inter_sizes.head(20)
 
         # Create figure layout with shared axes so bars and dot matrix align identically
-        fig = plt.figure(figsize=figsize, dpi=dpi)
+        fig = plt.figure(figsize=figsize, dpi=dpi, constrained_layout=True)
+        n_rows_ = len(clusters_sorted)
         gs = fig.add_gridspec(
             2,
             2,
             width_ratios=[1.6, 3.5],
-            height_ratios=[1.3, 3.2],
-            hspace=0.14,
-            wspace=0.10,
+            height_ratios=[1.0, 1.25 if n_rows_ >= 4 else 0.9],
         )
         ax_set = fig.add_subplot(gs[1, 0])  # set size horizontal bars (left)
         ax_inter = fig.add_subplot(gs[0, 1])  # intersection sizes (top)
         ax_mat = fig.add_subplot(gs[1, 1], sharex=ax_inter, sharey=ax_set)  # matrix
 
         title_fw = mpl.rcParams.get("axes.titleweight", "normal")
-        tick_fs = max(6.0, fontsize - 1.5)
-        val_fs = max(6.0, fontsize - 2.0)
+        tick_fs = _sub_fs(fontsize, 1.5)
+        val_fs = _sub_fs(fontsize, 2.0)
 
         # 1. Set sizes (horizontal bars)
         set_sizes = {cl: len(term_sets[cl]) for cl in clusters_sorted}
@@ -204,9 +219,10 @@ def enrich_upsetplot(
         ax_set.set_yticks(y_pos)
         ax_set.set_yticklabels(clusters_sorted, fontsize=tick_fs)
         ax_set.set_xlabel("Terms per group", fontsize=fontsize)
-        ax_set.set_title("Set size", fontsize=fontsize + 0.5, fontweight=title_fw, pad=4)
+        ax_set.set_title("Set size", fontsize=fontsize, fontweight=title_fw, pad=4)
         max_set = max(set_vals) if set_vals else 1
         ax_set.set_xlim(0, max_set * 1.22)
+        ax_set.xaxis.set_major_locator(mpl.ticker.MaxNLocator(4, integer=True))
         for i, v in enumerate(set_vals):
             ax_set.text(v + max_set * 0.03, i, str(v), va="center", ha="left", fontsize=val_fs)
         setup_ax(ax_set, labelsize=fontsize, ticksize=tick_fs)
@@ -216,9 +232,10 @@ def enrich_upsetplot(
         x = np.arange(len(inter_vals))
         ax_inter.bar(x, inter_vals, width=0.68, color=intersection_color, edgecolor="none")
         ax_inter.set_ylabel("Intersection size", fontsize=fontsize)
-        ax_inter.set_title(title, fontsize=fontsize + 1, fontweight=title_fw, pad=6)
+        ax_inter.set_title(title, fontsize=fontsize + 0.5, fontweight=title_fw, pad=6)
         max_inter = max(inter_vals) if inter_vals else 1
         ax_inter.set_ylim(0, max_inter * 1.18)
+        ax_inter.yaxis.set_major_locator(mpl.ticker.MaxNLocator(5, integer=True))
         for xi, v in zip(x, inter_vals):
             ax_inter.text(
                 float(xi),
@@ -240,7 +257,7 @@ def enrich_upsetplot(
         for row_idx in range(0, len(clusters_sorted), 2):
             ax_mat.axhspan(row_idx - 0.45, row_idx + 0.45, color="#F4F4F4", zorder=0)
 
-        dot_s = min(95.0, max(36.0, 900.0 / max(len(inter_sizes), 6)))
+        dot_s = min(95.0, max(36.0, 900.0 / max(len(inter_sizes), 6))) * _marker_scale(fontsize)
         for col_idx, (pattern, _) in enumerate(inter_sizes.items()):
             active = [i for i, v in enumerate(pattern) if v == 1]
             if len(active) > 1:
@@ -248,7 +265,7 @@ def enrich_upsetplot(
                     [col_idx, col_idx],
                     [min(active), max(active)],
                     color=line_color,
-                    lw=1.3,
+                    lw=1.0,
                     zorder=2,
                 )
             for row_idx in range(len(clusters_sorted)):
@@ -274,16 +291,6 @@ def enrich_upsetplot(
         ax_mat.set_xlabel("Intersections (sorted by size)", fontsize=fontsize)
         sns.despine(ax=ax_mat, top=True, right=True, bottom=True, left=True)
         ax_mat.tick_params(left=False, bottom=False)
-
-        # GridSpec with manually coordinated axes triggers a Matplotlib
-        # compatibility warning even though the layout is intentional.
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message="This figure includes Axes that are not compatible with tight_layout.*",
-                category=UserWarning,
-            )
-            fig.tight_layout()
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
         return fig, ax_mat
@@ -918,10 +925,11 @@ def gene_upsetplot(
     line_color: str = "#666666",
     figsize: tuple[float, float] = (8.5, 4.8),
     dpi: int = _DEFAULT_DPI,
-    fontsize: int = _DEFAULT_FONTSIZE,
+    fontsize: float = _DEFAULT_FONTSIZE,
     save_path: str | None = None,
     show: bool = True,
     use_style: bool = False,
+    context: str | None = None,
 ):
     """UpSet plot of gene overlap across multiple DE results / gene lists.
 
@@ -999,7 +1007,10 @@ def gene_upsetplot(
             return spec
         return seq[idx % len(seq)]
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
+        figsize, dpi, fontsize, _ = _resolve_display_params(
+            context, figsize=figsize, dpi=dpi, fontsize=fontsize, default_figsize=(8.5, 4.8)
+        )
         if membership is None:
             if de_results is None:
                 raise ValueError("Pass either de_results or membership.")
@@ -1049,22 +1060,21 @@ def gene_upsetplot(
             inter_sizes = inter_sizes.sort_values(ascending=False)
         inter_sizes = inter_sizes.head(max_intersections)
 
-        fig = plt.figure(figsize=figsize, dpi=dpi)
+        fig = plt.figure(figsize=figsize, dpi=dpi, constrained_layout=True)
+        n_rows_ = len(sets_sorted)
         gs = fig.add_gridspec(
             2,
             2,
             width_ratios=[1.6, 3.5],
-            height_ratios=[1.3, 3.2],
-            hspace=0.14,
-            wspace=0.10,
+            height_ratios=[1.0, 1.25 if n_rows_ >= 4 else 0.9],
         )
         ax_set = fig.add_subplot(gs[1, 0])
         ax_inter = fig.add_subplot(gs[0, 1])
         ax_mat = fig.add_subplot(gs[1, 1], sharex=ax_inter, sharey=ax_set)
 
         title_fw = mpl.rcParams.get("axes.titleweight", "normal")
-        tick_fs = max(6.0, fontsize - 1.5)
-        val_fs = max(6.0, fontsize - 2.0)
+        tick_fs = _sub_fs(fontsize, 1.5)
+        val_fs = _sub_fs(fontsize, 2.0)
 
         # 1. Set sizes (left horizontal bars)
         y_pos = np.arange(len(sets_sorted))
@@ -1079,9 +1089,10 @@ def gene_upsetplot(
         ax_set.set_yticks(y_pos)
         ax_set.set_yticklabels(sets_sorted, fontsize=tick_fs)
         ax_set.set_xlabel("Genes per set", fontsize=fontsize)
-        ax_set.set_title("Set size", fontsize=fontsize + 0.5, fontweight=title_fw, pad=4)
+        ax_set.set_title("Set size", fontsize=fontsize, fontweight=title_fw, pad=4)
         max_set = max(set_vals) if set_vals else 1
         ax_set.set_xlim(0, max_set * 1.22)
+        ax_set.xaxis.set_major_locator(mpl.ticker.MaxNLocator(4, integer=True))
         for i, v in enumerate(set_vals):
             ax_set.text(v + max_set * 0.03, i, str(v), va="center", ha="left", fontsize=val_fs)
         setup_ax(ax_set, labelsize=fontsize, ticksize=tick_fs)
@@ -1091,10 +1102,11 @@ def gene_upsetplot(
         x = np.arange(len(inter_vals))
         bar_colors = [_color_at(intersection_color, i, len(inter_vals)) for i in x]
         ax_inter.bar(x, inter_vals, width=0.68, color=bar_colors, edgecolor="none")
-        ax_inter.set_ylabel("Intersection", fontsize=fontsize)
-        ax_inter.set_title(title, fontsize=fontsize + 1, fontweight=title_fw, pad=6)
+        ax_inter.set_ylabel("Intersection size", fontsize=fontsize)
+        ax_inter.set_title(title, fontsize=fontsize + 0.5, fontweight=title_fw, pad=6)
         max_inter = max(inter_vals) if inter_vals else 1
         ax_inter.set_ylim(0, max_inter * 1.18)
+        ax_inter.yaxis.set_major_locator(mpl.ticker.MaxNLocator(5, integer=True))
         for xi, v in zip(x, inter_vals):
             ax_inter.text(
                 float(xi),
@@ -1116,7 +1128,7 @@ def gene_upsetplot(
         for row_idx in range(0, len(sets_sorted), 2):
             ax_mat.axhspan(row_idx - 0.45, row_idx + 0.45, color="#F4F4F4", zorder=0)
 
-        dot_s = min(95.0, max(36.0, 900.0 / max(len(inter_sizes), 6)))
+        dot_s = min(95.0, max(36.0, 900.0 / max(len(inter_sizes), 6))) * _marker_scale(fontsize)
         for col_idx, pattern in enumerate(inter_sizes.index):
             active = [i for i, v in enumerate(pattern) if v == 1]
             if len(active) > 1:
@@ -1124,7 +1136,7 @@ def gene_upsetplot(
                     [col_idx, col_idx],
                     [min(active), max(active)],
                     color=line_color,
-                    lw=1.3,
+                    lw=1.0,
                     zorder=2,
                 )
             active_c = _color_at(dot_color, col_idx, len(inter_sizes))
@@ -1152,9 +1164,6 @@ def gene_upsetplot(
         sns.despine(ax=ax_mat, top=True, right=True, bottom=True, left=True)
         ax_mat.tick_params(left=False, bottom=False)
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fig.tight_layout()
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
         return fig, ax_mat
 
@@ -1164,15 +1173,16 @@ def enrich_vennplot(
     cluster_col: str | None = None,
     pval_cutoff: float = 0.05,
     min_count: int = 1,
-    max_terms: int = 200,
+    max_terms: int | None = None,
     title: str | None = None,
     figsize: tuple[float, float] = _DEFAULT_FIGSIZE,
     dpi: int = _DEFAULT_DPI,
-    fontsize: int = _DEFAULT_FONTSIZE,
+    fontsize: float = _DEFAULT_FONTSIZE,
     colors: list | None = None,
     save_path: str | None = None,
     show: bool = True,
     use_style: bool = False,
+    context: str | None = None,
 ):
     """
     Simple multi-group Venn diagram for significant enriched terms across clusters.
@@ -1187,8 +1197,11 @@ def enrich_vennplot(
 
     Pure matplotlib (no extra deps).
     """
-    ctx = _style_context_if(use_style)
+    ctx = _style_context_if(use_style, context)
     with ctx:
+        figsize, dpi, fontsize, _ = _resolve_display_params(
+            context, figsize=figsize, dpi=dpi, fontsize=fontsize, default_figsize=_DEFAULT_FIGSIZE
+        )
         if enrich_df is None or (hasattr(enrich_df, "empty") and enrich_df.empty):
             fig, ax = _empty_placeholder_fig("No data for Venn")
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
@@ -1243,8 +1256,12 @@ def enrich_vennplot(
             term_sets[cl] = terms
 
         all_terms = set.union(*term_sets.values()) if term_sets else set()
-        if len(all_terms) > max_terms:
-            logger.info("Limiting Venn to %d most frequent terms", max_terms)
+        if max_terms is not None and len(all_terms) > max_terms:
+            logger.warning(
+                "enrich_vennplot: max_terms=%d < %d terms; displayed counts are truncated.",
+                max_terms,
+                len(all_terms),
+            )
             # keep most recurrent
             from collections import Counter
 
@@ -1260,7 +1277,7 @@ def enrich_vennplot(
         ax.set_aspect("equal")
         ax.axis("off")
         if title:
-            ax.set_title(title, fontsize=fontsize + 2, fontweight="bold")
+            ax.set_title(title, fontsize=fontsize + 0.5)
 
         n = len(clusters)
         if n == 0:
@@ -1284,8 +1301,9 @@ def enrich_vennplot(
 
         cluster_names = [str(c) for c in clusters]
         for (cx, cy, r), col, name in zip(pos_list, cols, cluster_names):
-            circ = Circle((cx, cy), r, facecolor=col, alpha=0.25, edgecolor=col, linewidth=2)
+            circ = Circle((cx, cy), r, facecolor=col, alpha=0.25, edgecolor="none")
             ax.add_patch(circ)
+            ax.add_patch(Circle((cx, cy), r, facecolor="none", edgecolor=col, linewidth=0.8))
             # Place each circle's name on its *outer* side (above circles in the
             # upper half, below the bottom circle) so names never land in the
             # central intersection zone on top of the region counts.
@@ -1299,8 +1317,7 @@ def enrich_vennplot(
                 name,
                 ha="center",
                 va=label_va,
-                fontsize=fontsize - 1,
-                fontweight="bold",
+                fontsize=_sub_fs(fontsize, 0),
             )
 
         # Region counts (exclusive set differences so unlabeled regions are not implied zero)
@@ -1321,7 +1338,7 @@ def enrich_vennplot(
                     0.15,
                     str(len(a - b)),
                     ha="center",
-                    fontsize=fontsize - 1,
+                    fontsize=_sub_fs(fontsize, 0),
                     color="#333",
                 )
                 ax.text(
@@ -1329,7 +1346,7 @@ def enrich_vennplot(
                     0.15,
                     str(len(b - a)),
                     ha="center",
-                    fontsize=fontsize - 1,
+                    fontsize=_sub_fs(fontsize, 0),
                     color="#333",
                 )
             elif n == 3:
@@ -1342,12 +1359,12 @@ def enrich_vennplot(
                 bc = (b & c) - a
                 abc = a & b & c
                 # Positions match the 3-circle layout above (approx.)
-                ax.text(-0.75, 0.4, str(len(only_a)), ha="center", fontsize=fontsize - 2)
-                ax.text(0.75, 0.4, str(len(only_b)), ha="center", fontsize=fontsize - 2)
-                ax.text(0.0, -0.85, str(len(only_c)), ha="center", fontsize=fontsize - 2)
-                ax.text(0.0, 0.45, str(len(ab)), ha="center", fontsize=fontsize - 2)
-                ax.text(-0.35, -0.1, str(len(ac)), ha="center", fontsize=fontsize - 2)
-                ax.text(0.35, -0.1, str(len(bc)), ha="center", fontsize=fontsize - 2)
+                ax.text(-0.75, 0.4, str(len(only_a)), ha="center", fontsize=_sub_fs(fontsize, 0.5))
+                ax.text(0.75, 0.4, str(len(only_b)), ha="center", fontsize=_sub_fs(fontsize, 0.5))
+                ax.text(0.0, -0.85, str(len(only_c)), ha="center", fontsize=_sub_fs(fontsize, 0.5))
+                ax.text(0.0, 0.45, str(len(ab)), ha="center", fontsize=_sub_fs(fontsize, 0.5))
+                ax.text(-0.35, -0.1, str(len(ac)), ha="center", fontsize=_sub_fs(fontsize, 0.5))
+                ax.text(0.35, -0.1, str(len(bc)), ha="center", fontsize=_sub_fs(fontsize, 0.5))
                 ax.text(
                     0.0,
                     0.05,
@@ -1355,7 +1372,6 @@ def enrich_vennplot(
                     ha="center",
                     va="center",
                     fontsize=fontsize,
-                    fontweight="bold",
                 )
             else:
                 # 4-set: label exclusive counts on circles + side legend for all
@@ -1390,7 +1406,7 @@ def enrich_vennplot(
                         str(len(only)),
                         ha="center",
                         va="center",
-                        fontsize=fontsize - 2,
+                        fontsize=_sub_fs(fontsize, 0.5),
                         color="#333",
                     )
                 if region_lines:
@@ -1404,7 +1420,7 @@ def enrich_vennplot(
                         transform=ax.transAxes,
                         va="center",
                         ha="left",
-                        fontsize=max(7, fontsize - 3),
+                        fontsize=_sub_fs(fontsize, 3),
                         family="monospace",
                         bbox={
                             "boxstyle": "round,pad=0.3",
@@ -1428,7 +1444,7 @@ def enrich_vennplot(
             ha="center",
             va="top",
             transform=ax.transAxes,
-            fontsize=max(6.5, fontsize - 2),
+            fontsize=_sub_fs(fontsize, 2),
             color=INK,
         )
 

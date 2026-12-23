@@ -29,27 +29,34 @@ from ._style import (
     _DEFAULT_DPI,
     _DEFAULT_FIGSIZE,
     _DEFAULT_FIGSIZE_TALL,
-    _DEFAULT_FIGSIZE_WIDE,
     _DEFAULT_FONTSIZE,
     _DEFAULT_REF_LINE,
     _DEFAULT_TOP_N_ENRICH,
+    _LABEL_NEGLOG10_PADJ,
+    _cbar_fs,
+    _format_p,
+    _is_journal_context,
     _label_path_effects,
+    _marker_scale,
     _maybe_repel_labels,
+    _prettify_column_label,
     _rasterize_kwargs,
     _resolve_display_params,
     _style_colorbar,
     _style_context_if,
+    _sub_fs,
     setup_ax,
 )
 from ._utils import (
     _as_text_series,
-    _clean_go_term,
     _empty_placeholder_fig,
     _enrichment_color_values,
     _is_pvalue_color_column,
     _parse_gene_ratio,
     _safe_neg_log10,
     _save_and_maybe_show,
+    _strip_term_id,
+    _wrap_term,
 )
 
 logger = logging.getLogger("scatrans.pl")
@@ -127,9 +134,14 @@ def enrich_dotplot(
     `top_n` is still supported for the common "top N" case (when show_terms is None).
     Supports `ax` for embedding in publication multi-panel figures.
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         figsize, dpi, fontsize, _ = _resolve_display_params(
-            context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+            context,
+            figsize=figsize,
+            dpi=dpi,
+            fontsize=fontsize,
+            label_fontsize=None,
+            default_figsize=_DEFAULT_FIGSIZE_TALL,
         )
         if enrich_df is None or (hasattr(enrich_df, "empty") and enrich_df.empty):
             logger.warning("Enrichment dataframe is empty. Nothing to plot.")
@@ -405,8 +417,7 @@ def enrich_dotplot(
             plot_df["GeneRatio"] = plot_df["GeneRatio"].apply(_parse_gene_ratio)
 
         def clean_term(text):
-            text = str(text).split(" (GO:")[0].split(" (KEGG")[0]
-            return text[:50] + "..." if len(text) > 50 else text
+            return _wrap_term(_strip_term_id(text), width=36)
 
         # Robust term column selection (clusterProfiler/gseapy use Term or Description; some use ID)
         term_col = None
@@ -456,7 +467,7 @@ def enrich_dotplot(
                 x_label = f"-log10({pval_col})"
             else:
                 x_col = x if x in plot_df.columns else "GeneRatio"
-                x_label = x_col
+                x_label = _prettify_column_label(x_col)
         else:
             x_col = x if x in plot_df.columns else "GeneRatio"
             # Nice labels for the common x choices users care about (GeneRatio / FoldEnrichment / Count)
@@ -467,7 +478,7 @@ def enrich_dotplot(
             elif x_col == "Count":
                 x_label = "Count"
             else:
-                x_label = x_col
+                x_label = _prettify_column_label(x_col)
 
         # Heuristic: if the *effective* x is GeneRatio ... (now safe after parse)
         if (
@@ -593,7 +604,8 @@ def enrich_dotplot(
                 sizes = min_area + frac * (max_s - min_area)
             return np.clip(sizes, 20, 500)
 
-        sizes = _scale_sizes(
+        mscale = _marker_scale(fontsize)
+        sizes = mscale * _scale_sizes(
             plot_df[size_col], dot_max=dot_max, dot_min=dot_min, smallest_dot=smallest_dot
         )
 
@@ -619,9 +631,16 @@ def enrich_dotplot(
             if (eff_cmin is not None or eff_cmax is not None or eff_vcenter is not None)
             else None
         )
+        # One row per (cluster, full term name). Plotting on the shortened label merged
+        # different terms that share their first words into a single row.
+        row_key = plot_df[term_col].astype(str)
+        if has_cluster and cluster_col in plot_df.columns:
+            row_key = plot_df[cluster_col].astype(str) + "\x1f" + row_key
+        row_pos, row_names = pd.factorize(row_key)
+        row_labels = plot_df["Term_Clean"].groupby(row_pos).first().tolist()
         scatter_kw: dict[str, Any] = {
             "x": plot_df[x_col],
-            "y": plot_df["Term_Clean"],
+            "y": row_pos,
             "s": sizes,
             "c": color_vals,
             "cmap": cmap,
@@ -634,6 +653,8 @@ def enrich_dotplot(
         if kw_scatter:
             scatter_kw.update(kw_scatter)
         scatter = ax.scatter(**scatter_kw)
+        ax.set_yticks(range(len(row_names)))
+        ax.set_yticklabels(row_labels, linespacing=1.05)
 
         ax.set_xlabel(x_label, fontsize=fontsize, labelpad=5)
         ax.set_ylabel("", fontsize=fontsize)
@@ -662,14 +683,13 @@ def enrich_dotplot(
             anchor=(0.0, 0.08),
         )
         cbar_label = cbar_from_scale if cbar_from_scale else color_col
-        cbar.ax.set_title(
-            cbar_label,
-            fontsize=max(6.5, fontsize - 1.5),
-            loc="left",
-            pad=6,
-            color=INK,
+        cbar.set_label(
+            _prettify_column_label(cbar_label),
+            fontsize=_cbar_fs(fontsize),
+            rotation=270,
+            labelpad=11,
         )
-        _style_colorbar(cbar, labelsize=max(6.0, fontsize - 2))
+        _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 2))
 
         # Size legend using proxy artists (keeps accurate representation of our custom _scale_sizes
         # including dot_max / smallest_dot controls, which is more reliable than raw legend_elements).
@@ -734,16 +754,19 @@ def enrich_dotplot(
                 for rv in reps:
                     # Scale using the global effective vmin/vmax of the plotted data
                     # so that legend circle size is proportional and matches main plot dots
-                    s_for_rv = _scale_sizes(
-                        pd.Series([rv]),
-                        min_s=50,
-                        max_s=280,
-                        dot_max=dot_max,
-                        dot_min=dot_min,
-                        smallest_dot=smallest_dot,
-                        vmin=eff_vmin,
-                        vmax=eff_vmax,
-                    )[0]
+                    s_for_rv = (
+                        mscale
+                        * _scale_sizes(
+                            pd.Series([rv]),
+                            min_s=50,
+                            max_s=280,
+                            dot_max=dot_max,
+                            dot_min=dot_min,
+                            smallest_dot=smallest_dot,
+                            vmin=eff_vmin,
+                            vmax=eff_vmax,
+                        )[0]
+                    )
                     h = ax.scatter(
                         [],
                         [],
@@ -765,14 +788,15 @@ def enrich_dotplot(
                         ax.legend(
                             handles,
                             labels,
-                            title=size_col,
+                            title=_prettify_column_label(size_col),
                             loc="lower left",
                             bbox_to_anchor=(1.03, 0.56),
                             frameon=False,
                             alignment="left",
-                            title_fontsize=max(6.5, fontsize - 1.5),
+                            title_fontsize=_sub_fs(fontsize, 1.5),
                             labelspacing=0.95,
-                            fontsize=max(6.5, fontsize - 2),
+                            handletextpad=0.9,
+                            fontsize=_sub_fs(fontsize, 2),
                         )
                     else:
                         # Embedded ax=: keep legend inside so multipanel layouts
@@ -780,15 +804,15 @@ def enrich_dotplot(
                         ax.legend(
                             handles,
                             labels,
-                            title=size_col,
+                            title=_prettify_column_label(size_col),
                             loc="best",
                             frameon=True,
                             fancybox=False,
                             framealpha=0.85,
                             edgecolor="#CCCCCC",
-                            title_fontsize=max(7, fontsize - 2),
+                            title_fontsize=_sub_fs(fontsize, 2),
                             labelspacing=0.8,
-                            fontsize=max(7, fontsize - 2),
+                            fontsize=_sub_fs(fontsize, 2),
                             borderpad=0.35,
                         )
         except Exception:
@@ -799,7 +823,7 @@ def enrich_dotplot(
         setup_ax(
             ax,
             labelsize=fontsize,
-            ticksize=max(7, fontsize - 2),
+            ticksize=_sub_fs(fontsize, 2),
             outward=None,
             grid=False,
         )
@@ -880,7 +904,7 @@ def compare_dotplot(
     show_cluster_size : bool
         Append the number of shown terms to each x tick label, e.g. ``up\\n(5)``.
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         figsize0, dpi, fontsize, _ = _resolve_display_params(
             context, figsize=figsize or _DEFAULT_FIGSIZE, dpi=dpi, fontsize=fontsize
         )
@@ -1004,7 +1028,8 @@ def compare_dotplot(
         cvals = np.asarray(cvals_list, dtype=float)
 
         # size scaling to a visible area range
-        s_min, s_max = float(dot_size_range[0]), float(dot_size_range[1])
+        mscale = _marker_scale(fontsize)
+        s_min, s_max = float(dot_size_range[0]) * mscale, float(dot_size_range[1]) * mscale
         finite_s = svals[np.isfinite(svals)]
         if finite_s.size == 0 or np.nanmax(finite_s) <= np.nanmin(finite_s):
             sizes = np.full(len(svals), (s_min + s_max) / 2.0)
@@ -1033,6 +1058,14 @@ def compare_dotplot(
             fig_w = max(3.6, 1.15 * len(clusters) + 2.6)
             fig_h = max(2.6, 0.34 * len(ordered) + 1.4)
             figsize0 = (fig_w, fig_h)
+            if _is_journal_context(context):
+                figsize0, _, _, _ = _resolve_display_params(
+                    context,
+                    figsize=figsize0,
+                    dpi=dpi,
+                    fontsize=fontsize,
+                    default_figsize=figsize0,
+                )
         if ax is None:
             fig, ax = plt.subplots(figsize=figsize0, dpi=dpi, constrained_layout=True)
             _created = True
@@ -1081,13 +1114,13 @@ def compare_dotplot(
             (max((len(line) for line in str(s).splitlines()), default=0) for s in tick_labels),
             default=0,
         )
-        y_label_lens = [len(str(t)) for t in ordered]
+        y_label_lens = [min(36, len(str(t))) for t in ordered]
         ylabel_in = 0.5 * fontsize / 72.0 * (max(y_label_lens) if y_label_lens else 8)
         ylabel_in = min(max(ylabel_in, 1.0), figsize0[0] * 0.55)
-        right_in = 1.3  # colorbar + size legend
+        right_in = 0.13 * fontsize  # colorbar + size legend
         plot_w = max(figsize0[0] - ylabel_in - right_in, 0.8)
         avail_col_width_in = plot_w / max(len(clusters), 1)
-        est_label_width_in = longest * fontsize * 0.7 / 72.0
+        est_label_width_in = longest * fontsize * 0.55 / 72.0
         if len(clusters) > 4 or est_label_width_in > avail_col_width_in * 0.8:
             for lab in ax.get_xticklabels():
                 lab.set_rotation(30)
@@ -1095,19 +1128,18 @@ def compare_dotplot(
                 lab.set_rotation_mode("anchor")
 
         def _clean(t):
-            t = str(t).split(" (GO:")[0].split(" (KEGG")[0]
-            return t[:48] + "…" if len(t) > 48 else t
+            return _wrap_term(_strip_term_id(t), width=36)
 
         ax.set_yticks(range(len(ordered)))
         # ordered[0] was placed at the highest y, so label rows top-to-bottom
-        ax.set_yticklabels([_clean(t) for t in ordered][::-1], fontsize=max(7, fontsize - 1))
+        ax.set_yticklabels([_clean(t) for t in ordered][::-1], fontsize=_sub_fs(fontsize, 1))
         ax.set_xlabel("")
         if title:
-            ax.set_title(title, fontsize=fontsize + 1, pad=8, fontweight="bold")
+            ax.set_title(title, fontsize=fontsize + 0.5, pad=6)
         setup_ax(
             ax,
             labelsize=fontsize,
-            ticksize=max(7, fontsize - 1),
+            ticksize=_sub_fs(fontsize, 1),
             outward=None,
             grid=False,
         )
@@ -1117,8 +1149,8 @@ def compare_dotplot(
 
         # colorbar anchored bottom-right so it never collides with top-right size legend
         cbar = fig.colorbar(scatter, ax=ax, shrink=0.36, aspect=14, pad=0.025, anchor=(0.0, 0.0))
-        cbar.set_label(cbar_label, fontsize=max(6.5, fontsize - 1), rotation=270, labelpad=12)
-        _style_colorbar(cbar, labelsize=max(6.0, fontsize - 2))
+        cbar.set_label(cbar_label, fontsize=_cbar_fs(fontsize), rotation=270, labelpad=12)
+        _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 2))
 
         # size legend anchored top-right (above colorbar)
         if size_c is not None and finite_s.size and np.nanmax(finite_s) > np.nanmin(finite_s):
@@ -1135,13 +1167,14 @@ def compare_dotplot(
             ax.legend(
                 handles,
                 labels,
-                title=size_c,
+                title=_prettify_column_label(size_c),
                 loc="upper left",
                 bbox_to_anchor=(1.02, 1.0) if _created else (1.01, 1.0),
                 frameon=False,
                 labelspacing=1.0,
-                fontsize=max(6.5, fontsize - 2),
-                title_fontsize=max(6.5, fontsize - 1.5),
+                handletextpad=0.9,
+                fontsize=_sub_fs(fontsize, 2),
+                title_fontsize=_sub_fs(fontsize, 1.5),
             )
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created)
@@ -1163,6 +1196,8 @@ def gseaplot(
     save_path: str | None = None,
     pheno_pos: str = "Pos",
     pheno_neg: str = "Neg",
+    context: str | None = None,
+    fontsize: float | None = None,
     **kwargs: Any,
 ) -> tuple[Any | None, Any | None]:
     """
@@ -1189,7 +1224,16 @@ def gseaplot(
     cmap : colormap for the ranked list bar at bottom.
     pheno_pos, pheno_neg : labels for phenotype (shown in plot).
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
+        figsize, dpi, fs, _ = _resolve_display_params(
+            context,
+            figsize=figsize,
+            dpi=dpi,
+            fontsize=8.5 if fontsize is None and context is None else fontsize,
+            default_figsize=(6.5, 5.5),
+            single_column=True,
+        )
+        nperm = getattr(gsea_result, "attrs", {}).get("nperm") if gsea_result is not None else None
         if isinstance(ranked_genes, pd.DataFrame):
             raise TypeError(
                 "ranked_genes must be a one-dimensional pd.Series, dict, or gene list, "
@@ -1372,7 +1416,7 @@ def gseaplot(
         # 1. RES curve (+ decoupler-style peak ES marker line)
         _register_scat_colormaps()
         title_fw = mpl.rcParams.get("axes.titleweight", "normal")
-        ax1.plot(x, res_arr, color=color, linewidth=1.35, zorder=3)
+        ax1.plot(x, res_arr, color=color, linewidth=1.35 if fs >= 8 else 1.0, zorder=3)
         ax1.axhline(0, color=_DEFAULT_REF_LINE, linewidth=0.6, linestyle="--", alpha=0.8, zorder=1)
         ax1.fill_between(x, res_arr, 0, alpha=0.14, color=color, zorder=2)
         if n_pts > 0 and np.isfinite(res_arr).any():
@@ -1388,9 +1432,14 @@ def gseaplot(
                 linewidths=0.6,
                 zorder=4,
             )
-        ax1.set_ylabel("Enrichment score (ES)", fontsize=8.5)
-        ax1.set_title(title or (used_term or "GSEA"), fontsize=9.5, fontweight=title_fw, pad=5)
-        setup_ax(ax1, labelsize=8.5, ticksize=7.5, outward=None)
+        ax1.set_ylabel("Enrichment score (ES)", fontsize=fs)
+        ax1.set_title(
+            title or (_strip_term_id(used_term) if used_term else "GSEA"),
+            fontsize=fs + 0.5,
+            fontweight=title_fw,
+            pad=5,
+        )
+        setup_ax(ax1, labelsize=fs, ticksize=_sub_fs(fs, 1), outward=None)
         ax1.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
         # Clean statistical annotation (skip NaN fields)
@@ -1398,26 +1447,30 @@ def gseaplot(
         if np.isfinite(nes):
             stat_lines.append(f"NES = {nes:.2f}")
         if np.isfinite(pval):
-            stat_lines.append(f"P = {pval:.2g}")
+            # A permutation P of 0 means "below the resolution of the permutations".
+            if pval > 0:
+                stat_lines.append(f"P = {pval:.2g}")
+            elif nperm:
+                stat_lines.append(_format_p(pval, floor=1.0 / float(nperm)))
+            else:
+                stat_lines.append("P below permutation resolution")
         if np.isfinite(fdr):
-            stat_lines.append(f"FDR = {fdr:.2g}")
+            if fdr > 0:
+                stat_lines.append(f"FDR = {fdr:.2g}")
+            elif nperm:
+                stat_lines.append(_format_p(fdr, symbol="FDR", floor=1.0 / float(nperm)))
         if stat_lines:
+            # Opposite corner from the peak: the curve is empty there.
+            top_half = not (n_pts and np.isfinite(res_arr).any()) or peak_val >= 0
             ax1.text(
-                0.98,
-                0.95,
+                0.98 if top_half else 0.02,
+                0.95 if top_half else 0.05,
                 "\n".join(stat_lines),
                 transform=ax1.transAxes,
-                ha="right",
-                va="top",
-                fontsize=7.5,
+                ha="right" if top_half else "left",
+                va="top" if top_half else "bottom",
+                fontsize=_sub_fs(fs, 1),
                 color=INK,
-                bbox={
-                    "boxstyle": "round,pad=0.25",
-                    "facecolor": "white",
-                    "edgecolor": "#D0D0D0",
-                    "linewidth": 0.5,
-                    "alpha": 0.9,
-                },
             )
 
         # 2. Hits barcode + rasterized 1D color strip
@@ -1442,7 +1495,7 @@ def gseaplot(
                     valid_hits, -0.15, 0.42, colors=INK, linewidth=0.55, alpha=0.85, zorder=2
                 )
         ax2.set_yticks([])
-        ax2.set_ylabel("Hits", fontsize=8, rotation=0, ha="right", va="center")
+        ax2.set_ylabel("Hits", fontsize=fs, rotation=0, ha="right", va="center")
         sns.despine(ax=ax2, top=True, right=True, left=True, bottom=True)
         ax2.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
@@ -1489,8 +1542,8 @@ def gseaplot(
                 zc = int(sign_changes[0])
                 ax3.axvline(zc, color=_DEFAULT_REF_LINE, linestyle=":", linewidth=0.7, alpha=0.9)
         ax3.axhline(0, color=INK, linewidth=0.5, alpha=0.75)
-        ax3.set_ylabel("Ranked metric", fontsize=8.5)
-        ax3.set_xlabel("Rank in ordered dataset", fontsize=8.5)
+        ax3.set_ylabel("Ranked metric", fontsize=fs)
+        ax3.set_xlabel("Rank in ordered dataset", fontsize=fs)
         ax3.set_xlim(-0.5, max(n_pts - 0.5, 0.5))
 
         ax3.text(
@@ -1500,7 +1553,7 @@ def gseaplot(
             transform=ax3.transAxes,
             va="top",
             ha="left",
-            fontsize=7.5,
+            fontsize=_sub_fs(fs, 1),
             color="#BB0021",
         )
         ax3.text(
@@ -1510,11 +1563,11 @@ def gseaplot(
             transform=ax3.transAxes,
             va="bottom",
             ha="right",
-            fontsize=7.5,
+            fontsize=_sub_fs(fs, 1),
             color="#3B4992",
         )
 
-        setup_ax(ax3, labelsize=8.5, ticksize=7.5, outward=None)
+        setup_ax(ax3, labelsize=fs, ticksize=_sub_fs(fs, 1), outward=None)
         from matplotlib.ticker import MaxNLocator
 
         ax3.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
@@ -1568,13 +1621,14 @@ def enrich_barplot(
         Column for bar colors (default: same as length metric when padj-based).
     """
     _ = kwargs  # absorb legacy kwargs from older call sites
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         figsize, dpi, fontsize, _ = _resolve_display_params(
             context,
             figsize=figsize,
             dpi=dpi,
             fontsize=fontsize,
         )
+        row_scale = min(1.0, float(fontsize) / _DEFAULT_FONTSIZE)
         if enrich_df is None or (hasattr(enrich_df, "empty") and enrich_df.empty):
             logger.warning("Enrichment dataframe is empty. Nothing to plot.")
             fig, ax0 = _empty_placeholder_fig("No enrichment terms to plot")
@@ -1616,7 +1670,7 @@ def enrich_barplot(
         if x is None:
             if padj_col is not None:
                 use_neglog = True
-                x_label = r"$-\log_{10}$(p.adjust)"
+                x_label = _LABEL_NEGLOG10_PADJ
             elif "NES" in df.columns:
                 x = "NES"
                 x_label = "NES"
@@ -1639,7 +1693,7 @@ def enrich_barplot(
                 "neg_log10_padj",
             }:
                 use_neglog = True
-                x_label = r"$-\log_{10}$(p.adjust)"
+                x_label = _LABEL_NEGLOG10_PADJ
 
         sort_key: str
         ascending: bool
@@ -1688,7 +1742,7 @@ def enrich_barplot(
         _created = ax is None
         if ax is None:
             fig, ax = plt.subplots(
-                figsize=(figsize[0], max(figsize[1], 0.35 * len(df) + 1.5)),
+                figsize=(figsize[0], max(figsize[1], (0.35 * len(df) + 1.5) * row_scale)),
                 dpi=dpi,
                 constrained_layout=True,
             )
@@ -1696,8 +1750,11 @@ def enrich_barplot(
             fig = ax.figure
 
         y = np.arange(len(df))
+        # Wrap instead of one long line: on a single column the names used to leave
+        # almost no width for the bars.
+        wrap_width = 30 if fig.get_size_inches()[0] < 4.5 else 40
         labels = [
-            _clean_go_term(lab, strip_go_id=strip_go_id, max_len=60)
+            _wrap_term(_strip_term_id(lab) if strip_go_id else lab, width=wrap_width)
             for lab in df[term_col].astype(str).tolist()
         ]
         widths = df["_bar_x"].to_numpy(dtype=float)
@@ -1728,11 +1785,19 @@ def enrich_barplot(
             }
             bar_kw.update(extra_bar)
             bars = ax.barh(y, widths, **bar_kw)
-            sm = plt.cm.ScalarMappable(cmap=cmap_obj, norm=norm)
-            sm.set_array([])
-            cbar = fig.colorbar(sm, ax=ax, shrink=0.55, aspect=18, pad=0.025)
-            cbar.set_label(cbar_label, fontsize=max(6.5, fontsize - 1.0), rotation=270, labelpad=11)
-            _style_colorbar(cbar, labelsize=max(6.0, fontsize - 2.0))
+            # When color repeats the bar length the axis already is the scale.
+            redundant = np.allclose(c_arr, widths, equal_nan=True)
+            if not redundant:
+                sm = plt.cm.ScalarMappable(cmap=cmap_obj, norm=norm)
+                sm.set_array([])
+                cbar = fig.colorbar(sm, ax=ax, shrink=0.55, aspect=18, pad=0.025)
+                cbar.set_label(
+                    _prettify_column_label(str(cbar_label)),
+                    fontsize=_cbar_fs(fontsize),
+                    rotation=270,
+                    labelpad=11,
+                )
+                _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 2.0))
         else:
             bar_kw = {
                 "color": BLUE,
@@ -1748,8 +1813,8 @@ def enrich_barplot(
             ax.axvline(0, color=INK, linewidth=0.6, alpha=0.8, zorder=2)
 
         ax.set_yticks(y)
-        ax.set_yticklabels(labels, fontsize=max(7, fontsize - 1))
-        ax.set_xlabel(x_label, fontsize=fontsize)
+        ax.set_yticklabels(labels, fontsize=_sub_fs(fontsize, 1), linespacing=1.05)
+        ax.set_xlabel(_prettify_column_label(x_label), fontsize=fontsize)
         if title:
             ax.set_title(
                 title,
@@ -1757,8 +1822,8 @@ def enrich_barplot(
                 fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
                 pad=8,
             )
-        ax.tick_params(axis="x", labelsize=max(7, fontsize - 1))
-        setup_ax(ax, labelsize=fontsize, ticksize=max(6.5, fontsize - 1.5))
+        ax.tick_params(axis="x", labelsize=_sub_fs(fontsize, 1))
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5))
         ax.xaxis.grid(True, linestyle=":", color="#E0E0E0", alpha=0.85, zorder=0)
         ax.set_axisbelow(True)
         _ = bars  # used for drawing; silence unused in some linters
@@ -1820,6 +1885,22 @@ def _spring_layout(
     return pos
 
 
+def _node_outline_points(ax, pos: np.ndarray, areas) -> tuple[np.ndarray, np.ndarray]:
+    """Sample points on each marker disk (data coords) so labels avoid whole nodes."""
+    fig = ax.figure
+    if hasattr(fig, "draw_without_rendering"):
+        fig.draw_without_rendering()
+    radius = np.sqrt(np.asarray(areas, dtype=float) / np.pi) * fig.dpi / 72.0
+    theta = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+    centre = ax.transData.transform(pos)
+    ring = [centre]
+    for frac in (0.55, 1.0):
+        offset = np.stack([np.cos(theta), np.sin(theta)], axis=1)[None] * radius[:, None, None]
+        ring.append((centre[:, None, :] + offset * frac).reshape(-1, 2))
+    points = ax.transData.inverted().transform(np.concatenate(ring))
+    return points[:, 0], points[:, 1]
+
+
 def enrich_network_plot(
     enrich_df,
     top_n: int = 30,
@@ -1836,7 +1917,7 @@ def enrich_network_plot(
     seed: int = 0,
     n_iter: int = 200,
     title: str = "Enrichment Map",
-    figsize=_DEFAULT_FIGSIZE_WIDE,
+    figsize=_DEFAULT_FIGSIZE_TALL,
     dpi=_DEFAULT_DPI,
     fontsize=_DEFAULT_FONTSIZE,
     context: str | None = None,
@@ -1888,9 +1969,14 @@ def enrich_network_plot(
     >>> go = scat.run_go(candidates.index.tolist(), organism="mouse", adata=adata)
     >>> scat.pl.enrich_network_plot(go, top_n=25, min_similarity=0.25)
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         figsize, dpi, fontsize, _ = _resolve_display_params(
-            context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+            context,
+            figsize=figsize,
+            dpi=dpi,
+            fontsize=fontsize,
+            label_fontsize=None,
+            default_figsize=_DEFAULT_FIGSIZE_TALL,
         )
         if enrich_df is None or (hasattr(enrich_df, "empty") and enrich_df.empty):
             logger.warning("Enrichment dataframe is empty. Nothing to plot.")
@@ -1951,7 +2037,7 @@ def enrich_network_plot(
                 df["_size_val"] = -np.log10(
                     pd.to_numeric(df[padj_col], errors="coerce").clip(lower=1e-300)
                 )
-                size_label = r"$-\log_{10}$(p.adjust)"
+                size_label = _LABEL_NEGLOG10_PADJ
             elif "Count" in df.columns:
                 df["_size_val"] = pd.to_numeric(df["Count"], errors="coerce")
                 size_label = "Count"
@@ -2032,9 +2118,10 @@ def enrich_network_plot(
             node_sizes = 40.0 + (raw_size - smin) / (smax - smin) * 260.0
         else:
             node_sizes = np.full(n, 120.0)
-        node_sizes = node_sizes * node_scale
+        node_sizes = node_sizes * node_scale * _marker_scale(fontsize)
 
         _register_scat_colormaps()
+        cbar_shown = None
         if color_label is not None and color_label in df.columns:
             color_vals, cbar_lab = _enrichment_color_values(df[color_label], color_label)
             if cbar_lab is None:
@@ -2051,8 +2138,9 @@ def enrich_network_plot(
                 **_rasterize_kwargs(),
             )
             cbar = fig.colorbar(sc, ax=ax, shrink=0.6, pad=0.02, aspect=20)
-            cbar.set_label(cbar_lab, fontsize=max(7, fontsize - 1), rotation=270, labelpad=12)
-            _style_colorbar(cbar, labelsize=max(7, fontsize - 2))
+            cbar.set_label(cbar_lab, fontsize=_cbar_fs(fontsize), rotation=270, labelpad=12)
+            cbar_shown = cbar_lab
+            _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 2))
         else:
             ax.scatter(
                 pos[:, 0],
@@ -2072,17 +2160,16 @@ def enrich_network_plot(
             txt = ax.text(
                 pos[i, 0],
                 pos[i, 1],
-                _clean_go_term(str(df.loc[i, "_term_label"]), strip_go_id=True, max_len=55),
-                fontsize=max(6.5, fontsize - 2.5),
+                _wrap_term(_strip_term_id(df.loc[i, "_term_label"]), width=24, max_lines=3),
+                fontsize=_sub_fs(fontsize, 2.5),
                 color=INK,
                 ha="center",
                 va="center",
+                linespacing=1.05,
                 path_effects=halo,
                 zorder=5,
             )
             texts.append(txt)
-        _maybe_repel_labels(texts, pos[:, 0], pos[:, 1], ax, label_repel=label_repel)
-
         ax.set_xticks([])
         ax.set_yticks([])
         for spine in ax.spines.values():
@@ -2098,7 +2185,42 @@ def enrich_network_plot(
                 fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
                 pad=8,
             )
-        _ = size_label  # reserved for a future size legend
+        if size_label is not None and smax > smin and size_label != cbar_shown:
+            reps = [smin, (smin + smax) / 2.0, smax]
+            ax.legend(
+                handles=[
+                    ax.scatter(
+                        [],
+                        [],
+                        s=(40.0 + (v - smin) / (smax - smin) * 260.0)
+                        * node_scale
+                        * _marker_scale(fontsize),
+                        c=GRAY,
+                        edgecolors="white",
+                        label=f"{v:.3g}",
+                    )
+                    for v in reps
+                ],
+                title=_prettify_column_label(size_label),
+                loc="upper left",
+                bbox_to_anchor=(1.02, 1.0),
+                frameon=False,
+                labelspacing=0.9,
+                handletextpad=0.9,
+                fontsize=_sub_fs(fontsize, 1.5),
+                title_fontsize=_sub_fs(fontsize, 1.5),
+            )
+        # Last: labels are placed for the final axes size, clear of whole nodes.
+        disk_x, disk_y = _node_outline_points(ax, pos, node_sizes)
+        _maybe_repel_labels(
+            texts,
+            disk_x,
+            disk_y,
+            ax,
+            label_repel=label_repel,
+            marker_areas=np.asarray(node_sizes)[: len(texts)],
+            drop_overlaps=label_top_n is None,
+        )
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         return fig, ax

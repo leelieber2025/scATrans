@@ -25,10 +25,14 @@ from ._style import (
     _DEFAULT_FIGSIZE,
     _DEFAULT_FIGSIZE_WIDE,
     _DEFAULT_REF_LINE,
+    _format_p,
+    _is_journal_context,
+    _marker_scale,
     _rasterize_kwargs,
     _resolve_display_params,
     _style_colorbar,
     _style_context_if,
+    _sub_fs,
     setup_ax,
 )
 from ._utils import (
@@ -67,7 +71,7 @@ def bias_diagnostic_plot(
     Supports external `axes` (tuple of two Axes) for embedding in custom figures.
     """
     logger.info("Generating bias correction diagnostic plot...")
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         figsize, dpi, fontsize, _ = _resolve_display_params(
             context,
             figsize=figsize,
@@ -110,7 +114,7 @@ def bias_diagnostic_plot(
                     ha="center",
                     va="center",
                     transform=a.transAxes,
-                    fontsize=max(7.0, fontsize - 1),
+                    fontsize=_sub_fs(fontsize, 1),
                 )
                 a.axis("off")
             _save_and_maybe_show(
@@ -138,8 +142,8 @@ def bias_diagnostic_plot(
                 rho, pval = spearmanr(xv, yv)
                 if not np.isfinite(rho):
                     return None
-                p_str = "P < 1e-4" if pval < 1e-4 else f"P = {pval:.3g}"
-                return f"Spearman $\\rho$ = {rho:.2f}\n{p_str}"
+                rho = 0.0 if abs(rho) < 0.005 else rho  # avoid "-0.00"
+                return f"Spearman ρ = {rho:.2f}, {_format_p(pval)}\nn = {len(xv):,} genes"
             except Exception:
                 return None
 
@@ -147,14 +151,15 @@ def bias_diagnostic_plot(
         x = np.log1p(plot_df["gene_length"].to_numpy(dtype=float))
         y_raw = plot_df[delta_col].to_numpy(dtype=float)
         y_res = plot_df[residual_col].to_numpy(dtype=float)
+        dense = 1.0 if len(plot_df) <= 2000 else 0.45  # avoid a solid blob
         x_line = np.linspace(float(x.min()), float(x.max()), 100)
 
         # Left: Before correction
         ax1.scatter(
             x,
             y_raw,
-            s=point_size,
-            alpha=0.45,
+            s=point_size * _marker_scale(fontsize) * dense,
+            alpha=0.45 if dense == 1.0 else 0.3,
             c=raw_color,
             edgecolors="none",
             **_rasterize_kwargs(),
@@ -173,10 +178,10 @@ def bias_diagnostic_plot(
             except Exception:
                 pass
             ax1.legend(
-                loc="lower right",
-                bbox_to_anchor=(1.0, 1.01),
+                loc="upper center",
+                bbox_to_anchor=(0.5, -0.2),
                 frameon=False,
-                fontsize=max(6.5, fontsize - 1.5),
+                fontsize=_sub_fs(fontsize, 1.5),
                 handlelength=1.2,
             )
         corr_raw = _fmt_corr(x, y_raw)
@@ -188,7 +193,7 @@ def bias_diagnostic_plot(
                 transform=ax1.transAxes,
                 ha="left",
                 va="top",
-                fontsize=max(6.5, fontsize - 1.5),
+                fontsize=_sub_fs(fontsize, 1.5),
                 color=INK,
                 bbox={
                     "boxstyle": "round,pad=0.22",
@@ -197,7 +202,7 @@ def bias_diagnostic_plot(
                     "alpha": 0.82,
                 },
             )
-        ax1.set_xlabel(r"$\ln(\mathrm{gene\ length} + 1)$", fontsize=fontsize)
+        ax1.set_xlabel("ln(gene length + 1)", fontsize=fontsize)
         ax1.set_ylabel("Unspliced excess (raw)", fontsize=fontsize)
         ax1.set_title(
             "Before bias correction",
@@ -206,14 +211,14 @@ def bias_diagnostic_plot(
             loc="left",
             pad=6,
         )
-        setup_ax(ax1, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
+        setup_ax(ax1, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5))
 
         # Right: After correction
         ax2.scatter(
             x,
             y_res,
-            s=point_size,
-            alpha=0.45,
+            s=point_size * _marker_scale(fontsize) * dense,
+            alpha=0.45 if dense == 1.0 else 0.3,
             c=corrected_color,
             edgecolors="none",
             **_rasterize_kwargs(),
@@ -233,11 +238,11 @@ def bias_diagnostic_plot(
             except Exception:
                 pass
             ax2.legend(
-                loc="lower right",
-                bbox_to_anchor=(1.0, 1.01),
+                loc="upper center",
+                bbox_to_anchor=(0.5, -0.2),
                 ncol=2,
                 frameon=False,
-                fontsize=max(6.5, fontsize - 1.5),
+                fontsize=_sub_fs(fontsize, 1.5),
                 handlelength=1.2,
                 columnspacing=0.9,
             )
@@ -250,7 +255,7 @@ def bias_diagnostic_plot(
                 transform=ax2.transAxes,
                 ha="left",
                 va="top",
-                fontsize=max(6.5, fontsize - 1.5),
+                fontsize=_sub_fs(fontsize, 1.5),
                 color=INK,
                 bbox={
                     "boxstyle": "round,pad=0.22",
@@ -259,7 +264,7 @@ def bias_diagnostic_plot(
                     "alpha": 0.82,
                 },
             )
-        ax2.set_xlabel(r"$\ln(\mathrm{gene\ length} + 1)$", fontsize=fontsize)
+        ax2.set_xlabel("ln(gene length + 1)", fontsize=fontsize)
         ax2.set_ylabel("Unspliced residual (bias-corrected)", fontsize=fontsize)
         ax2.set_title(
             "After bias correction",
@@ -268,7 +273,7 @@ def bias_diagnostic_plot(
             loc="left",
             pad=6,
         )
-        setup_ax(ax2, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
+        setup_ax(ax2, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5))
 
         if title:
             fig.suptitle(title, fontsize=fontsize + 1.0, fontweight=title_fw)
@@ -287,6 +292,7 @@ def active_genes_heatmap(
     save_path=None,
     show: bool = True,
     use_style: bool = False,
+    context: str | None = None,
     **kwargs,
 ):
     """
@@ -322,8 +328,15 @@ def active_genes_heatmap(
 
     show/use_style are accepted for API consistency with other pl.* functions.
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         dpi = kwargs.pop("dpi", _DEFAULT_DPI)
+        fontsize = None
+        if _is_journal_context(context):
+            n_genes = len(genes) if genes is not None else 20
+            size, dpi, fontsize, _ = _resolve_display_params(
+                context, figsize=None, dpi=None, fontsize=None
+            )
+            kwargs.setdefault("figsize", (max(size[0], 0.135 * n_genes + 1.0), size[1] * 1.15))
 
         if genes is None:
             # try to guess from var
@@ -373,6 +386,8 @@ def active_genes_heatmap(
 
             kwargs.setdefault("var_group_positions", var_group_positions)
             kwargs.setdefault("var_group_labels", var_group_labels)
+            if min(b - a for a, b in var_group_positions) >= 5:
+                kwargs.setdefault("var_group_rotation", 0)
 
         logger.info(
             "active_genes_heatmap: delegating to scanpy.pl.heatmap (recommended for full control)"
@@ -403,6 +418,12 @@ def active_genes_heatmap(
                 ax_or_dict = ret
             if not isinstance(fig, plt.Figure):
                 fig = plt.gcf()
+            shown = {str(g) for g in genes}
+            for text in fig.findobj(mpl.text.Text):
+                if text.get_text() in shown:
+                    text.set_fontstyle("italic")  # gene symbols
+                if fontsize is not None:  # scanpy hard-codes some sizes
+                    text.set_fontsize(min(text.get_fontsize(), _sub_fs(fontsize, 0.5)))
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
             return fig, ax_or_dict
         except Exception as e:
@@ -424,6 +445,8 @@ def velocity_phase_portraits(
     dpi=_DEFAULT_DPI,
     show: bool = True,
     use_style: bool = False,
+    context: str | None = None,
+    fontsize: float | None = None,
     **kwargs,
 ):
     """
@@ -462,7 +485,19 @@ def velocity_phase_portraits(
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
         return fig, [ax]  # minimal list for axes compat; callers should check
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
+        grid_w = figsize_per_gene[0] * min(3, len(genes))
+        grid_h = figsize_per_gene[1] * math.ceil(len(genes) / 3)
+        base_fs = 8.0 if fontsize is None else float(fontsize)
+        grid_size = (grid_w, grid_h)
+        if _is_journal_context(context):
+            grid_size, dpi, base_fs, _ = _resolve_display_params(
+                context,
+                figsize=grid_size,
+                dpi=dpi,
+                fontsize=fontsize,
+                default_figsize=grid_size,
+            )
         # Validate layers early (clear error instead of opaque KeyError later)
         missing = [lyr for lyr in (spliced_layer, unspliced_layer) if lyr not in adata.layers]
         if missing:
@@ -477,7 +512,7 @@ def velocity_phase_portraits(
         fig, axes = plt.subplots(
             nrows,
             ncols,
-            figsize=(ncols * figsize_per_gene[0], nrows * figsize_per_gene[1]),
+            figsize=grid_size,
             dpi=dpi,
             squeeze=False,
             constrained_layout=True,
@@ -553,10 +588,12 @@ def velocity_phase_portraits(
                         **_rasterize_kwargs(),
                     )
                 if valid.any() and n_cats > 0:
+                    # Fixed random order: otherwise the last group hides the first one.
+                    drawn = np.random.default_rng(0).permutation(np.flatnonzero(valid))
                     ax.scatter(
-                        s[valid],
-                        u[valid],
-                        c=color[valid],
+                        s[drawn],
+                        u[drawn],
+                        c=color[drawn],
                         cmap=ListedColormap(cat_colors),
                         vmin=0,
                         vmax=max(n_cats - 1, 0),
@@ -570,15 +607,15 @@ def velocity_phase_portraits(
                     pass
             else:
                 ax.scatter(s, u, c=TEAL, s=7, alpha=0.55, edgecolors="none", **_rasterize_kwargs())
-            ax.set_xlabel("Spliced", fontsize=8)
-            ax.set_ylabel("Unspliced", fontsize=8)
+            ax.set_xlabel("Spliced", fontsize=base_fs)
+            ax.set_ylabel("Unspliced", fontsize=base_fs)
             ax.set_title(
                 str(g),
-                fontsize=8.5,
+                fontsize=base_fs,
                 fontstyle="italic",
                 fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
             )
-            setup_ax(ax, labelsize=8, ticksize=7)
+            setup_ax(ax, labelsize=base_fs, ticksize=_sub_fs(base_fs, 1))
 
         # Hide unused subplots
         for j in range(i + 1, len(axes)):
@@ -635,9 +672,9 @@ def velocity_phase_portraits(
                             loc="outside upper center",
                             ncol=min(len(handles), 5),
                             frameon=False,
-                            fontsize=7.5,
+                            fontsize=_sub_fs(base_fs, 0.5),
                             title=str(groupby),
-                            title_fontsize=8,
+                            title_fontsize=base_fs,
                         )
                     except ValueError:
                         # Matplotlib < 3.6 fallback
@@ -673,6 +710,8 @@ def gamma_shrinkage_plot(
     ax=None,
     show: bool = True,
     use_style: bool = False,
+    context: str | None = None,
+    fontsize: float | None = None,
 ):
     """
     Visualize per-gene shrinkage strength vs expression depth (empirical Bayes gamma).
@@ -685,7 +724,13 @@ def gamma_shrinkage_plot(
     -------
     (fig, ax)
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
+        figsize, dpi, fs, _ = _resolve_display_params(
+            context,
+            figsize=figsize,
+            dpi=dpi,
+            fontsize=8.5 if fontsize is None and context is None else fontsize,
+        )
         logger.info("Generating gamma shrinkage plot...")
 
         if results_df is None or results_df.empty:
@@ -762,32 +807,32 @@ def gamma_shrinkage_plot(
             y_vals,
             c=c_vals if c_vals is not None else color,
             cmap=cmap if c_vals is not None else None,
-            s=10,
+            s=(10 if len(x_vals) <= 2000 else 5) * _marker_scale(fs),
             alpha=0.7,
             edgecolors="none",
             **_rasterize_kwargs(),
         )
         if c_vals is not None:
             cbar = fig.colorbar(scatter, ax=ax, shrink=0.6, pad=0.025, aspect=22)
-            cbar.set_label(r"Effective $\gamma$", fontsize=8, rotation=270, labelpad=11)
-            _style_colorbar(cbar, labelsize=7)
+            cbar.set_label(r"Effective $\gamma$", fontsize=fs, rotation=270, labelpad=11)
+            _style_colorbar(cbar, labelsize=_sub_fs(fs, 1.5))
 
         xlabel = (
-            r"$\ln(\mathrm{total\ U+S\ counts} + 1)$"
+            "ln(total U+S counts + 1)"
             if plot_x_col == "total_us_counts"
             else (f"ln({plot_x_col} + 1)" if plot_x_col is not None else "Gene index")
         )
-        ax.set_xlabel(xlabel, fontsize=8.5)
-        ax.set_ylabel(r"Shrinkage weight ($w$)", fontsize=8.5)
+        ax.set_xlabel(xlabel, fontsize=fs)
+        ax.set_ylabel(r"Shrinkage weight ($\mathregular{w}$)", fontsize=fs)
         ax.set_ylim(-0.02, 1.02)
         if title:
             ax.set_title(
                 title,
-                fontsize=9,
+                fontsize=fs + 0.5,
                 fontweight=mpl.rcParams.get("axes.titleweight", "normal"),
                 pad=6,
             )
-        setup_ax(ax, labelsize=8.5, ticksize=7.5)
+        setup_ax(ax, labelsize=fs, ticksize=_sub_fs(fs, 1))
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created)
         return fig, ax

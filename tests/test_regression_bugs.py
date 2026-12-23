@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import anndata as ad
 import matplotlib as mpl
@@ -1852,30 +1852,22 @@ def test_mixedlm_keeps_raw_groups_when_sample_labels_are_globally_unique():
 
 
 def test_maybe_repel_labels_subsamples_avoid_points_for_large_volcanoes():
-    """Genome-wide volcanoes must subsample avoid-points before adjustText (MemoryError guard)."""
+    """Genome-wide volcanoes must subsample avoid-points (memory guard)."""
+    from unittest.mock import patch
+
+    import matplotlib.pyplot as plt
+
     from scatrans.pl import _maybe_repel_labels
 
-    n_total = 25_000
-    x = np.arange(n_total, dtype=float)
-    y = np.arange(n_total, dtype=float) * 0.01
-    texts = [MagicMock()]
-    ax = MagicMock()
-
-    with patch("adjustText.adjust_text") as mock_adjust:
-        _maybe_repel_labels(
-            texts,
-            x,
-            y,
-            ax,
-            label_repel=True,
-            max_avoid_points=5000,
-        )
-
-    mock_adjust.assert_called_once()
-    passed_x = mock_adjust.call_args.kwargs["x"]
-    passed_y = mock_adjust.call_args.kwargs["y"]
-    assert len(passed_x) == 5000
-    assert len(passed_y) == 5000
+    n = 12_000
+    x = np.random.default_rng(0).normal(size=n)
+    y = np.random.default_rng(1).normal(size=n)
+    fig, ax = plt.subplots()
+    with patch("scatrans.pl._labels.place_labels", return_value=[]) as mock_place:
+        _maybe_repel_labels([ax.text(0, 0, "Gene")], x, y, ax, max_avoid_points=5000)
+    plt.close(fig)
+    assert len(mock_place.call_args.args[1]) == 5000
+    assert len(mock_place.call_args.args[2]) == 5000
 
 
 def test_run_enrichment_reads_numpy_raw_gene_list_after_h5ad_roundtrip(adata_basic):

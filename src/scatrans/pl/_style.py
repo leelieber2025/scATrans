@@ -70,6 +70,21 @@ _VECTOR_TEXT_RC: dict[str, object] = {
 # else in the same PDF/SVG/EPS is affected. On by default.
 _VECTOR_FRIENDLY: bool = True
 
+# True once the user (or an active style_context) applied a scatrans style.
+_STYLE_ACTIVE: bool = False
+# True while a plotter runs with a journal ``context=``.
+_JOURNAL_ACTIVE: bool = False
+
+_MM = 1.0 / 25.4
+
+# Printed column widths (mm) from the journals' author guidelines:
+# Nature 89 / 120-136 / 183, Cell Press 85 / 114 / 174, Science 57 / 121 / 184.
+_JOURNAL_WIDTHS_MM: dict[str, dict[str, float]] = {
+    "nature": {"single": 89.0, "onehalf": 120.0, "onehalf_wide": 136.0, "double": 183.0},
+    "cell": {"single": 85.0, "onehalf": 114.0, "double": 174.0},
+    "science": {"single": 57.0, "onehalf": 121.0, "double": 184.0},
+}
+
 _CONTEXT_PRESETS: dict[str, dict[str, object]] = {
     "notebook": {
         "figsize": _DEFAULT_FIGSIZE,
@@ -83,21 +98,108 @@ _CONTEXT_PRESETS: dict[str, dict[str, object]] = {
         "fontsize": 9,
         "label_fontsize": 7.5,
     },
-    # AAAS / Science compact journal panel (1.5-column / 89 mm width)
+    # Journal contexts are drawn at final printed size: 7 pt text (5.5 pt floor),
+    # real column widths, 0.5 pt lines. Place the PDF at 100 % scale.
     "science": {
-        "figsize": (3.5, 2.8),
+        "figsize": (121 * _MM, 92 * _MM),
         "dpi": _DEFAULT_SAVE_DPI,
-        "fontsize": 8,
-        "label_fontsize": 6.5,
+        "fontsize": 7,
+        "label_fontsize": 6,
+        "journal": "science",
     },
-    # Compact Cell/Nature/Science multi-panel panels (inspired by cnsplots)
-    "cns": {
-        "figsize": (3.5, 3.0),
+    "cell": {
+        "figsize": (85 * _MM, 72 * _MM),
         "dpi": _DEFAULT_SAVE_DPI,
-        "fontsize": 8,
-        "label_fontsize": 6.5,
+        "fontsize": 7,
+        "label_fontsize": 6,
+        "journal": "cell",
+    },
+    "cns": {
+        "figsize": (89 * _MM, 74 * _MM),
+        "dpi": _DEFAULT_SAVE_DPI,
+        "fontsize": 7,
+        "label_fontsize": 6,
+        "journal": "nature",
     },
 }
+_MIN_JOURNAL_FONTSIZE = 5.5
+
+
+def journal_figsize(
+    journal: str = "nature",
+    columns: str = "single",
+    *,
+    aspect: float = 0.8,
+    height_mm: float | None = None,
+) -> tuple[float, float]:
+    """Return ``figsize`` (inches) for a journal column width.
+
+    Parameters
+    ----------
+    journal : {"nature", "cell", "science"}
+    columns : {"single", "onehalf", "double"}
+        Nature additionally allows ``"onehalf_wide"`` (136 mm).
+    aspect
+        Height / width, used when ``height_mm`` is not given.
+    height_mm
+        Explicit height in millimetres.
+
+    Examples
+    --------
+    >>> scat.pl.volcano_plot(res, context="cns", figsize=scat.pl.journal_figsize("cell"))
+    """
+    key = str(journal).lower().strip()
+    if key not in _JOURNAL_WIDTHS_MM:
+        raise ValueError(f"journal must be one of {sorted(_JOURNAL_WIDTHS_MM)}; got {journal!r}")
+    widths = _JOURNAL_WIDTHS_MM[key]
+    if columns not in widths:
+        raise ValueError(f"columns must be one of {sorted(widths)}; got {columns!r}")
+    width = widths[columns]
+    height = float(height_mm) if height_mm is not None else width * float(aspect)
+    return width * _MM, height * _MM
+
+
+def _use_constrained_layout(fig) -> None:
+    """Fit axes, outside legends and labels into the canvas (constrained layout)."""
+    if hasattr(fig, "set_layout_engine"):
+        fig.set_layout_engine("constrained")
+    else:  # matplotlib < 3.6
+        fig.set_constrained_layout(True)
+
+
+def _is_journal_context(context: str | None) -> bool:
+    ctx = _normalize_plot_context(context)
+    return ctx is not None and "journal" in _CONTEXT_PRESETS[ctx]
+
+
+def _sub_fs(fontsize: float, delta: float) -> float:
+    """Secondary text size: ``fontsize - delta`` with a print-legible floor."""
+    return max(min(_MIN_JOURNAL_FONTSIZE, float(fontsize)), float(fontsize) - float(delta))
+
+
+def _cbar_fs(fontsize: float) -> float:
+    """Colorbar titles: full size in print, where a smaller subscript drops below 5 pt."""
+    return float(fontsize) if fontsize < 9 else float(fontsize) - 1.0
+
+
+def _marker_scale(fontsize: float) -> float:
+    """Marker-area factor so symbols shrink with the text at printed size."""
+    return min(1.0, (float(fontsize) / _DEFAULT_FONTSIZE) ** 2)
+
+
+def _journal_scaled_figsize(
+    context: str, figsize: tuple[float, float], fontsize: float, *, single: bool = False
+) -> tuple[float, float]:
+    """Shrink a notebook-sized default to the nearest real column width."""
+    pack = _CONTEXT_PRESETS[context]
+    widths = _JOURNAL_WIDTHS_MM[str(pack["journal"])]
+    scale = float(fontsize) / _DEFAULT_FONTSIZE
+    if single:
+        width = pack["figsize"][0]  # type: ignore[index]
+    else:
+        width = min((w * _MM for w in widths.values()), key=lambda w: abs(w - figsize[0] * scale))
+    # 170 mm leaves room for the caption on a Nature page.
+    return float(width), min(figsize[1] * scale, 170.0 * _MM)
 
 
 def _normalize_plot_context(context: str | None) -> str | None:
@@ -114,7 +216,7 @@ def _normalize_plot_context(context: str | None) -> str | None:
         "journal": "paper",
         "aaas": "science",
         "nature": "cns",
-        "cell": "cns",
+        "cell_press": "cell",
         "multipanel": "cns",
     }
     key = aliases.get(key, key)
@@ -133,19 +235,34 @@ def _resolve_display_params(
     fontsize: float | int | None,
     label_fontsize: float | None = None,
     default_figsize: tuple[float, float] = _DEFAULT_FIGSIZE,
+    single_column: bool = False,
+    default_fontsize: float = _DEFAULT_FONTSIZE,
 ) -> tuple[tuple[float, float], int, float, float]:
-    """Apply optional context pack; preserve explicit caller overrides and rcParams."""
+    """Apply optional context pack; preserve explicit caller overrides and rcParams.
+
+    ``default_figsize`` is the plotter's own default. In a journal context a
+    plotter whose default differs from the package default keeps its proportions
+    and is scaled to a real column width; an explicit ``figsize`` is never touched.
+    """
     ctx = _normalize_plot_context(context)
     if ctx is not None:
         pack = _CONTEXT_PRESETS[ctx]
-        if figsize is None or figsize == default_figsize:
-            figsize = pack["figsize"]  # type: ignore[assignment]
+        is_default_size = figsize is None or tuple(figsize) == tuple(default_figsize)
         if dpi is None or dpi == _DEFAULT_DPI:
             dpi = int(pack["dpi"])  # type: ignore[call-overload]
-        if fontsize is None or fontsize == _DEFAULT_FONTSIZE:
+        if fontsize is None or fontsize == default_fontsize:
             fontsize = float(pack["fontsize"])  # type: ignore[arg-type]
         if label_fontsize is None:
             label_fontsize = float(pack["label_fontsize"])  # type: ignore[arg-type]
+        if is_default_size:
+            if "journal" in pack and tuple(default_figsize) != _DEFAULT_FIGSIZE:
+                figsize = _journal_scaled_figsize(
+                    ctx, default_figsize, fontsize, single=single_column
+                )
+            elif ctx != "paper" or tuple(default_figsize) == _DEFAULT_FIGSIZE:
+                figsize = pack["figsize"]  # type: ignore[assignment]
+            else:
+                figsize = default_figsize
     if figsize is None:
         figsize = default_figsize
     if dpi is None:
@@ -154,14 +271,14 @@ def _resolve_display_params(
         rc_fs = mpl.rcParams.get("axes.labelsize", _DEFAULT_FONTSIZE)
         fontsize = float(rc_fs) if isinstance(rc_fs, (int, float)) else float(_DEFAULT_FONTSIZE)
     if label_fontsize is None:
-        label_fontsize = max(6.0, float(fontsize) - 1.5)
+        label_fontsize = _sub_fs(fontsize, 1.5)
     return figsize, int(dpi), float(fontsize), float(label_fontsize)
 
 
 def _gene_label_fontsize(label_fontsize: float | None, fontsize: float) -> float:
     if label_fontsize is not None:
         return float(label_fontsize)
-    return max(6.0, float(fontsize) - 1.5)
+    return _sub_fs(fontsize, 1.5)
 
 
 def set_style(
@@ -198,6 +315,8 @@ def set_style(
     ``use_style=True`` / ``style_context()`` for scoped application.
     See also :func:`set_science_style` and :func:`set_nature_style`.
     """
+    global _STYLE_ACTIVE
+    _STYLE_ACTIVE = True
     if vector_friendly is not None:
         set_vector_friendly(vector_friendly)
     _register_scat_colormaps()
@@ -300,7 +419,8 @@ def style_context(**kwargs):
     """
     Context manager for temporary style application (restores rcParams, seaborn, and vector_friendly).
     """
-    global _VECTOR_FRIENDLY
+    global _VECTOR_FRIENDLY, _STYLE_ACTIVE
+    original_style_active = _STYLE_ACTIVE
     original_sns = sns.axes_style()
     original_palette = sns.color_palette()
     original_vector_friendly = _VECTOR_FRIENDLY
@@ -313,11 +433,87 @@ def style_context(**kwargs):
                 sns.set_style(original_sns)
                 sns.set_palette(original_palette)
             _VECTOR_FRIENDLY = original_vector_friendly
+            _STYLE_ACTIVE = original_style_active
 
 
-def _style_context_if(use_style: bool):
-    """Safe context (nullcontext when not using style)."""
-    return style_context() if use_style else nullcontext()
+@contextmanager
+def _style_context_if(use_style: bool, context: str | None = None):
+    """Style scope for one plotter call.
+
+    A journal ``context`` implies the package typography (Arial/Helvetica stack,
+    0.5 pt lines): text sizes alone do not make a figure submission-ready. A style
+    the user already set globally wins and is left alone.
+    """
+    global _JOURNAL_ACTIVE
+    journal = _is_journal_context(context)
+    if journal and (use_style or not _STYLE_ACTIVE):
+        fs = float(_CONTEXT_PRESETS[_normalize_plot_context(context)]["fontsize"])  # type: ignore[index,arg-type]
+        scope: Any = style_context(
+            linewidth=0.5,
+            labelsize=fs,
+            titlesize=fs,
+            ticksize=_sub_fs(fs, 1.0),
+            legendsize=_sub_fs(fs, 1.0),
+        )
+    else:
+        scope = style_context() if use_style else nullcontext()
+    previous = _JOURNAL_ACTIVE
+    _JOURNAL_ACTIVE = journal or previous
+    try:
+        with scope:
+            yield
+    finally:
+        _JOURNAL_ACTIVE = previous
+
+
+def _finalize_figure(fig, created: bool = True) -> None:
+    """Make styling survive the plotter's scope; called once per finished figure."""
+    _pin_fonts(fig)
+    if created and _JOURNAL_ACTIVE:
+        fig._scat_column_width = True
+
+
+def _installed_sans_fonts() -> list[str]:
+    from matplotlib import font_manager
+
+    wanted = [str(f) for f in mpl.rcParams["font.sans-serif"]]
+    have = {f.name for f in font_manager.fontManager.ttflist}
+    return [f for f in wanted if f in have]
+
+
+def _pin_fonts(fig) -> None:
+    """Write the active font family into the artists themselves.
+
+    Matplotlib resolves the generic ``sans-serif`` family at *draw* time, so a
+    figure styled inside a context and saved later silently fell back to the
+    caller's rcParams (DejaVu Sans). Only runs while a scatrans style is active.
+    """
+    if not _STYLE_ACTIVE or not hasattr(fig, "findobj"):
+        return
+    family = _installed_sans_fonts()
+    if not family or list(mpl.rcParams["font.family"]) not in (["sans-serif"], ["sans"]):
+        return
+    with suppress(Exception):
+        fig.draw_without_rendering()  # materialise tick labels
+    for ax in fig.findobj(mpl.axes.Axes):
+        with suppress(Exception):  # labelfontfamily: matplotlib >= 3.8
+            ax.tick_params(axis="both", which="both", labelfontfamily=family)
+    for text in fig.findobj(mpl.text.Text):
+        if text.get_fontfamily() in (["sans-serif"], ["sans"]):
+            text.set_fontfamily(family)
+
+
+def _fits_canvas(fig, tol: float = 0.02) -> bool:
+    """True when everything drawn lies inside the figure's nominal size."""
+    try:
+        fig.draw_without_rendering()
+        box = fig.get_tightbbox(fig._get_renderer())
+    except Exception:
+        return False
+    width, height = fig.get_size_inches()
+    return bool(
+        box.x0 >= -tol and box.y0 >= -tol and box.x1 <= width + tol and box.y1 <= height + tol
+    )
 
 
 def get_vector_friendly() -> bool:
@@ -500,53 +696,39 @@ def _maybe_repel_labels(
     ax,
     *,
     label_repel: bool = True,
-    max_avoid_points: int = 5000,
+    max_avoid_points: int = 50000,
+    marker_areas=None,
+    drop_overlaps: bool = False,
 ) -> None:
-    """Apply adjustText when available; optional fallback with overlap warning.
+    """Spread labels with :func:`scatrans.pl._labels.place_labels`.
 
-    ``x``/``y`` are the full set of scatter-point coordinates that adjustText
-    should steer labels away from (not just the labeled points themselves).
-    adjustText builds a KDTree over these and runs ``query_pairs`` on them, which
-    scales very poorly (memory blows up into the GBs, eventually raising
-    ``MemoryError``) once there are tens of thousands of points — e.g. a
-    genome-wide volcano plot with ~25-30k genes. Since these points are only
-    used to *avoid* placing labels on top of them (not for exact rendering), we
-    randomly subsample down to ``max_avoid_points`` when there are more than
-    that, which keeps repelling effective without the memory blowup.
+    ``x``/``y`` are all points to steer clear of. Above ``max_avoid_points`` they
+    are subsampled with a fixed seed to bound memory. Call this last, once titles,
+    limits, legends and colorbars exist.
     """
-    if not texts:
+    if not texts or not label_repel:
         return
-    if not label_repel:
-        return
-    try:
-        from adjustText import adjust_text
-    except ImportError:
-        logger.warning(
-            "adjustText is not installed; gene labels may overlap. "
-            "Install with: pip install adjustText — or pass label_repel=False."
-        )
-        return
+    from ._labels import place_labels
+
     x = np.asarray(x)
     y = np.asarray(y)
     if x.size > max_avoid_points:
         logger.info(
-            "%d points to avoid for label repelling exceeds max_avoid_points=%d; "
-            "randomly subsampling to keep adjustText's memory usage bounded.",
+            "%d points to avoid for label repelling exceeds max_avoid_points=%d; subsampling.",
             x.size,
             max_avoid_points,
         )
-        rng = np.random.default_rng(0)
-        idx = rng.choice(x.size, size=max_avoid_points, replace=False)
+        idx = np.random.default_rng(0).choice(x.size, size=max_avoid_points, replace=False)
         x = x[idx]
         y = y[idx]
-    adjust_text(
-        texts,
-        x=x,
-        y=y,
-        expand=(1.2, 1.3),
-        arrowprops={"arrowstyle": "-", "color": "#555555", "lw": 0.45, "alpha": 0.85},
-        ax=ax,
-    )
+    dropped = place_labels(texts, x, y, ax, marker_areas=marker_areas, drop_overlaps=drop_overlaps)
+    if dropped:
+        logger.warning(
+            "%d label(s) hidden because they would overlap: %s. "
+            "Enlarge figsize or lower the number of labels to show them.",
+            len(dropped),
+            ", ".join(t.get_text().replace("\n", " ") for t in dropped[:5]),
+        )
 
 
 @contextmanager
@@ -620,7 +802,9 @@ def savefig(
         PDF/SVG.
     bbox_inches, transparent
         Forwarded to ``Figure.savefig``. ``bbox_inches`` defaults to
-        ``"tight"``. ``transparent=None`` (the default) picks a format-aware
+        ``"tight"``, except for figures made with a journal ``context=`` whose
+        content fits the canvas: those keep their exact column width.
+        ``bbox_inches=None`` always saves the full canvas. ``transparent=None`` (the default) picks a format-aware
         background: raster formats (PNG, JPEG, TIFF) are saved opaque on
         white; vector formats (PDF, SVG, EPS) stay transparent so they can
         be composited. Pass ``True`` / ``False`` to override.
@@ -640,8 +824,14 @@ def savefig(
     from pathlib import Path
 
     save_kw: dict[str, Any] = dict(kwargs)
+    if bbox_inches == "tight" and getattr(fig, "_scat_column_width", False) and _fits_canvas(fig):
+        # Journal contexts are drawn at column width; a tight crop would change it.
+        bbox_inches = None
     if bbox_inches is not None:
         save_kw.setdefault("bbox_inches", bbox_inches)
+    else:
+        # Override rcParams["savefig.bbox"] = "tight" set by set_style().
+        save_kw.setdefault("bbox_inches", mpl.transforms.Bbox([[0, 0], fig.get_size_inches()]))
     if dpi is not None:
         save_kw["dpi"] = dpi
     suffix = Path(str(path)).suffix.lower().lstrip(".")
@@ -843,6 +1033,8 @@ def set_figure_params(
 
 def reset_style() -> None:
     """Reset ``matplotlib.rcParams`` to Matplotlib defaults (Scanpy ``set_rcParams_defaults``)."""
+    global _STYLE_ACTIVE
+    _STYLE_ACTIVE = False
     mpl.rcParams.update(mpl.rcParamsDefault)
 
 
@@ -859,6 +1051,21 @@ def _label_path_effects(linewidth: float = 2.2, foreground: str = "white") -> li
     ]
 
 
+# \mathregular makes math text use the label's own font, so sub/superscripts match.
+_LABEL_LOG2FC = r"$\mathregular{log_2}$ fold change"
+_LABEL_NEGLOG10 = r"$\mathregular{-log_{10}}$"
+_LABEL_NEGLOG10_PADJ = _LABEL_NEGLOG10 + " adjusted P"
+
+
+def _format_p(p: float, *, symbol: str = "P", floor: float = 1e-4) -> str:
+    """Report a P value without printing ``P = 0``."""
+    if not np.isfinite(p):
+        return f"{symbol} = NA"
+    if p < floor:
+        return f"{symbol} < {np.format_float_positional(floor, trim='-')}"
+    return f"{symbol} = {p:.2g}"
+
+
 _PRETTY_COLUMN_LABELS: dict[str, str] = {
     "unspliced_excess_residual": "Unspliced excess residual",
     "velocity_residual": "Unspliced excess residual",
@@ -868,8 +1075,10 @@ _PRETTY_COLUMN_LABELS: dict[str, str] = {
     "adaptive_score": "Adaptive active score",
     "mechanism_confidence": "Mechanism confidence",
     "mechanism_class": "Mechanism class",
-    "logFC": r"$\log_2$ fold change",
+    "logFC": _LABEL_LOG2FC,
     "p_adj": "Adjusted P",
+    "GeneRatio": "Gene ratio",
+    "FoldEnrichment": "Fold enrichment",
 }
 
 

@@ -23,6 +23,7 @@ from ._palettes import (
     GRAY,
     INK,
     RED,
+    _colorbar_extend,
     _make_diverging_norm,
     _register_scat_colormaps,
     check_colornorm,
@@ -34,14 +35,19 @@ from ._style import (
     _DEFAULT_REF_LINE,
     _DEFAULT_TOP_N_COMET,
     _DEFAULT_TOP_N_VOLCANO,
+    _LABEL_LOG2FC,
+    _LABEL_NEGLOG10_PADJ,
+    _cbar_fs,
     _gene_label_fontsize,
     _label_path_effects,
+    _marker_scale,
     _maybe_repel_labels,
     _rasterize_kwargs,
     _resolve_display_params,
     _scatter_edge_kwargs,
     _style_colorbar,
     _style_context_if,
+    _sub_fs,
     setup_ax,
 )
 from ._utils import (
@@ -52,6 +58,10 @@ from ._utils import (
 )
 
 logger = logging.getLogger("scatrans.pl")
+
+# White-centered maps hide near-zero points on a white page; points use gray instead.
+_POINT_CMAP_DIVERGING = "scat_BuGyRd"
+_DENSE_CLOUD_N = 400
 
 
 def comet_plot(
@@ -113,7 +123,7 @@ def comet_plot(
         If provided, plot into this axes instead of creating a new figure.
         Useful for embedding in multi-panel publication figures.
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         logger.info("Generating comet plot...")
         figsize, dpi, fontsize, label_fontsize = _resolve_display_params(
             context,
@@ -238,22 +248,20 @@ def comet_plot(
             span = max(hi - lo, 1e-9)
             frac = np.clip((score_vals - lo) / span, 0.0, 1.0)
             sizes = (min_size + (max_size - min_size) * (frac**1.35)) * point_scale
-            sizes = np.clip(sizes, min_size, max_size)
+            sizes = np.clip(sizes, min_size, max_size) * _marker_scale(fontsize)
 
         _register_scat_colormaps()
         scores_arr = plot_df[color_col].to_numpy(dtype=float)
         has_neg = bool(np.nanmin(scores_arr) < 0)
         resolved_cmap = (
-            cmap
-            if cmap is not None
-            else (_DEFAULT_CMAP_DIVERGING if has_neg else "scat_ScienceRed")
+            cmap if cmap is not None else (_POINT_CMAP_DIVERGING if has_neg else "scat_ScienceRed")
         )
         if vmin is not None or vmax is not None or vcenter is not None:
             norm = check_colornorm(vmin=vmin, vmax=vmax, vcenter=vcenter, values=scores_arr)
         else:
             norm = (
                 _make_diverging_norm(scores_arr, vcenter=0.0)
-                if (has_neg and resolved_cmap == _DEFAULT_CMAP_DIVERGING)
+                if (has_neg and resolved_cmap in (_DEFAULT_CMAP_DIVERGING, _POINT_CMAP_DIVERGING))
                 else None
             )
         extra_scatter = dict(kw_scatter) if kw_scatter else {}
@@ -275,7 +283,7 @@ def comet_plot(
         scatter_kw.update(extra_scatter)
         scatter = ax.scatter(**scatter_kw)
 
-        ax.axhline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.6, alpha=0.7, zorder=1)
+        ax.axhline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.5, alpha=0.7, zorder=1)
         ax.axvline(0, color=_DEFAULT_REF_LINE, linestyle="--", linewidth=0.6, alpha=0.7, zorder=1)
 
         label_pool = plot_df
@@ -313,15 +321,7 @@ def comet_plot(
             )
             texts.append(txt)
 
-        _maybe_repel_labels(
-            texts,
-            plot_df["logFC"].values,
-            plot_df[residual_col].values,
-            ax,
-            label_repel=label_repel,
-        )
-
-        ax.set_xlabel(r"$\log_2$ fold change", fontsize=fontsize)
+        ax.set_xlabel(_LABEL_LOG2FC, fontsize=fontsize)
         ax.set_ylabel("Bias-corrected unspliced residual", fontsize=fontsize)
         if title:
             ax.set_title(
@@ -334,15 +334,25 @@ def comet_plot(
         cbar = fig.colorbar(scatter, ax=ax, shrink=0.55, pad=0.03, aspect=22)
         cbar.set_label(
             cbar_label,
-            fontsize=max(6.5, fontsize - 0.5),
+            fontsize=_cbar_fs(fontsize),
             rotation=270,
             labelpad=11,
         )
-        _style_colorbar(cbar, labelsize=max(6.0, fontsize - 1.5))
-        setup_ax(ax, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
+        _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 1.5))
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5))
 
-        # constrained_layout at creation + bbox_inches on save handles colorbar cleanly.
-        # (avoid tight_layout after colorbar)
+        ax.margins(x=0.07, y=0.08)  # room for labels of extreme genes
+        # Last: labels are placed for the final axes size (after colorbar and title).
+        _maybe_repel_labels(
+            texts,
+            plot_df["logFC"].values,
+            plot_df[residual_col].values,
+            ax,
+            label_repel=label_repel,
+            marker_areas=pd.Series(sizes, index=plot_df.index)[lambda q: ~q.index.duplicated()]
+            .reindex(top_genes.index)
+            .to_numpy(),
+        )
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         if return_data:
@@ -363,11 +373,12 @@ def volcano_3d(
     figsize=(6.5, 5.0),
     dpi=_DEFAULT_DPI,
     fontsize=_DEFAULT_FONTSIZE,
-    cmap=_DEFAULT_CMAP_DIVERGING,
+    cmap: str | None = None,
     ax=None,
     show: bool = True,
     use_style: bool = False,
     return_data: bool = False,
+    context: str | None = None,
 ):
     """
     3D volcano-style view (logFC, -log10(p_adj), velocity residual).
@@ -381,8 +392,11 @@ def volcano_3d(
 
     Use s=2 or min_size=1 + small point_scale for tiny background points.
     """
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         logger.info("Generating 3D volcano plot...")
+        figsize, dpi, fontsize, _ = _resolve_display_params(
+            context, figsize=figsize, dpi=dpi, fontsize=fontsize, default_figsize=(6.5, 5.0)
+        )
 
         residual_col = _resolve_results_column(
             df, UNSPLICED_EXCESS_RESIDUAL_COL, LEGACY_VELOCITY_RESIDUAL_COL, required=False
@@ -447,7 +461,7 @@ def volcano_3d(
                 pd.to_numeric(plot_df["active_score"], errors="coerce").fillna(0), 0, None
             )
             raw_sizes = score_for_size**1.4 * 18 * point_scale + 3 * point_scale
-            sizes = np.clip(raw_sizes, min_size, max_size)
+            sizes = np.clip(raw_sizes, min_size, max_size) * _marker_scale(fontsize)
 
         if len(plot_df) > 500 and (s is None) and point_scale > 0.3:
             logger.info(
@@ -456,6 +470,14 @@ def volcano_3d(
             )
 
         _register_scat_colormaps()
+        # A diverging map only makes sense around zero; active_score is usually >= 0.
+        score_arr = plot_df["active_score"].to_numpy(dtype=float)
+        has_neg = bool(np.nanmin(score_arr) < 0)
+        if cmap is None:
+            cmap = _POINT_CMAP_DIVERGING if has_neg else "scat_ScienceRed"
+        order3d = np.argsort(np.abs(score_arr), kind="stable")
+        plot_df = plot_df.iloc[order3d]
+        sizes = np.asarray(sizes)[order3d]
         scatter = ax.scatter(
             plot_df["logFC"],
             plot_df["neg_log_pval"],
@@ -463,6 +485,7 @@ def volcano_3d(
             c=plot_df["active_score"],
             s=sizes,
             cmap=cmap,
+            norm=_make_diverging_norm(score_arr) if has_neg else None,
             alpha=alpha,
             zorder=3,
             **_scatter_edge_kwargs(),
@@ -513,8 +536,8 @@ def volcano_3d(
                 ty,
                 tz,
                 f"{idx}",
-                fontsize=max(7.5, fontsize - 1.5),
-                fontweight="medium",
+                fontsize=_sub_fs(fontsize, 1.5),
+                fontstyle="italic",
                 color="#111111",
                 bbox={
                     "facecolor": "white",
@@ -524,9 +547,13 @@ def volcano_3d(
                 },
             )
 
-        ax.set_xlabel(r"$\log_2$ fold change", fontsize=fontsize, labelpad=10)
-        ax.set_ylabel(r"$-\log_{10}(\mathrm{adj.\ }P)$", fontsize=fontsize, labelpad=10)
-        ax.set_zlabel("Unspliced residual", fontsize=fontsize, labelpad=10)
+        pad3d = 10.0 * min(1.0, fontsize / _DEFAULT_FONTSIZE) - (3.0 if fontsize < 9 else 0.0)
+        for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+            axis.set_major_locator(mpl.ticker.MaxNLocator(4))
+        ax.tick_params(labelsize=_sub_fs(fontsize, 1.5), pad=0 if fontsize < 9 else 2)
+        ax.set_xlabel(_LABEL_LOG2FC, fontsize=fontsize, labelpad=pad3d)
+        ax.set_ylabel(_LABEL_NEGLOG10_PADJ, fontsize=fontsize, labelpad=pad3d)
+        ax.set_zlabel("Unspliced residual", fontsize=fontsize, labelpad=pad3d)
 
         if title:
             ax.set_title(title, fontsize=fontsize + 1, pad=10)
@@ -536,10 +563,10 @@ def volcano_3d(
             ax.set_box_aspect(None, zoom=0.84)
 
         cbar = fig.colorbar(scatter, ax=ax, shrink=0.52, pad=0.16, aspect=16)
-        _style_colorbar(cbar, labelsize=max(7, fontsize - 2))
+        _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 2))
         cbar.set_label(
             "Active score",
-            fontsize=max(8.5, fontsize - 1),
+            fontsize=_cbar_fs(fontsize),
             rotation=270,
             labelpad=14,
         )
@@ -590,7 +617,7 @@ def _volcano_add_regulate(
     return regulate
 
 
-def _apply_ggvolcano_theme(ax, *, show_grid: bool = True) -> None:
+def _apply_ggvolcano_theme(ax, *, show_grid: bool = True, labelsize: float | None = None) -> None:
     """Matplotlib equivalent of ggplot2 ``theme_bw()`` used by ggVolcano."""
     ax.set_facecolor("white")
     for spine in ax.spines.values():
@@ -598,6 +625,8 @@ def _apply_ggvolcano_theme(ax, *, show_grid: bool = True) -> None:
         spine.set_color("black")
         spine.set_linewidth(0.55)
     ax.tick_params(length=2.0, width=0.55, colors="black", direction="out")
+    if labelsize is not None:
+        ax.tick_params(labelsize=labelsize)
     if show_grid:
         ax.grid(True, linestyle="-", linewidth=0.45, color="#EAEAEA", alpha=0.9, zorder=0)
     ax.set_axisbelow(True)
@@ -732,7 +761,7 @@ def volcano_plot(
     if style_norm not in ("auto", "ggvolcano", "gradual"):
         raise ValueError(f"style must be 'auto', 'ggvolcano', or 'gradual'; got {style!r}")
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         logger.info("Generating 2D volcano plot...")
         figsize, dpi, fontsize, label_fontsize = _resolve_display_params(
             context,
@@ -837,7 +866,11 @@ def volcano_plot(
                     plot_df, logfc_cutoff=logfc_cutoff, pval_cutoff=pval_cutoff
                 )
                 reg_counts = {c: int((regulate == c).sum()) for c in ("Down", "Normal", "Up")}
-                pt_size = float(s) * point_scale if s is not None else max(8.0, 10.0 * point_scale)
+                pt_size = (
+                    float(s) * point_scale
+                    if s is not None
+                    else max(8.0, 10.0 * point_scale) * _marker_scale(fontsize)
+                )
                 for cat in ("Normal", "Down", "Up"):
                     mask = regulate == cat
                     if not mask.any():
@@ -909,10 +942,8 @@ def volcano_plot(
                 if leg_key == "outside":
                     ax.legend(
                         handles=legend_handles,
-                        title="Regulate",
                         frameon=False,
-                        fontsize=max(7.0, fontsize - 1.5),
-                        title_fontsize=max(7.5, fontsize - 1.0),
+                        fontsize=_sub_fs(fontsize, 1.5),
                         loc="upper left",
                         bbox_to_anchor=(1.02, 1.0),
                         bbox_transform=ax.transAxes,
@@ -924,12 +955,10 @@ def volcano_plot(
                     hloc = "left" if anchor[2] == "left" else "right"
                     ax.legend(
                         handles=legend_handles,
-                        title="Regulate",
                         frameon=True,
                         facecolor="white",
                         edgecolor="none",
-                        fontsize=max(6.5, fontsize - 1.5),
-                        title_fontsize=max(7.0, fontsize - 1.0),
+                        fontsize=_sub_fs(fontsize, 1.5),
                         loc=f"{vloc} {hloc}",
                         bbox_to_anchor=(anchor[0], anchor[1]),
                         bbox_transform=ax.transAxes,
@@ -943,16 +972,23 @@ def volcano_plot(
                 else:
                     g_vmin = float(g_norm.vmin) if g_norm.vmin is not None else 0.0
                     g_vmax = float(g_norm.vmax) if g_norm.vmax is not None else 1.0
-                fill_cmap = LinearSegmentedColormap.from_list(
-                    "ggvolcano_gradual_fill", list(GGVOLCANO_GRADUAL_FILLS), N=256
-                )
-                edge_cmap = LinearSegmentedColormap.from_list(
-                    "ggvolcano_gradual_edge", list(GGVOLCANO_GRADUAL_COLORS), N=256
-                )
+                if cmap != _DEFAULT_CMAP_DIVERGING:
+                    # Explicit cmap=: e.g. a perceptually ordered map instead of
+                    # ggVolcano's rainbow-like gradient.
+                    _register_scat_colormaps()
+                    fill_cmap = edge_cmap = mpl.colormaps[cmap] if isinstance(cmap, str) else cmap
+                else:
+                    fill_cmap = LinearSegmentedColormap.from_list(
+                        "ggvolcano_gradual_fill", list(GGVOLCANO_GRADUAL_FILLS), N=256
+                    )
+                    edge_cmap = LinearSegmentedColormap.from_list(
+                        "ggvolcano_gradual_edge", list(GGVOLCANO_GRADUAL_COLORS), N=256
+                    )
                 if s is not None:
                     sizes = np.full(len(plot_df), float(s) * point_scale)
                 else:
-                    smin, smax = 5.0 * point_scale, 40.0 * point_scale
+                    area = point_scale * _marker_scale(fontsize)
+                    smin, smax = 5.0 * area, 40.0 * area
                     sizes = smin + (vals - g_vmin) / (g_vmax - g_vmin + 1e-12) * (smax - smin)
                 sc_kw = {
                     "s": np.clip(sizes, min_size, max_size),
@@ -973,12 +1009,12 @@ def volcano_plot(
                     )
                 cbar = fig.colorbar(scatter, ax=ax, shrink=0.55, pad=0.02, aspect=20)
                 cbar.set_label(
-                    r"$-Log_{10}$ FDR",
-                    fontsize=max(9, fontsize - 1),
+                    _LABEL_NEGLOG10_PADJ,
+                    fontsize=_cbar_fs(fontsize),
                     rotation=270,
                     labelpad=12,
                 )
-                _style_colorbar(cbar, labelsize=max(6.5, fontsize - 1.5))
+                _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 1.5))
 
             lbl_fs = _gene_label_fontsize(label_fontsize, fontsize)
             halo = _label_path_effects(linewidth=2.2)
@@ -995,6 +1031,13 @@ def volcano_plot(
                     zorder=5,
                 )
                 texts.append(txt)
+            ax.margins(x=0.09, y=0.07)
+
+            ax.set_xlabel(_LABEL_LOG2FC, fontsize=fontsize)
+            ax.set_ylabel(_LABEL_NEGLOG10_PADJ, fontsize=fontsize)
+            if title:
+                ax.set_title(title, fontsize=fontsize + 0.5, pad=6)
+            _apply_ggvolcano_theme(ax, show_grid=True, labelsize=_sub_fs(fontsize, 1.5))
             _maybe_repel_labels(
                 texts,
                 plot_df["logFC"].values,
@@ -1002,13 +1045,6 @@ def volcano_plot(
                 ax,
                 label_repel=label_repel,
             )
-            ax.margins(x=0.09, y=0.07)
-
-            ax.set_xlabel(r"$Log_2$ FC", fontsize=fontsize)
-            ax.set_ylabel(r"$-Log_{10}$ FDR", fontsize=fontsize)
-            if title:
-                ax.set_title(title, fontsize=fontsize + 1, pad=12)
-            _apply_ggvolcano_theme(ax, show_grid=True)
 
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
             if return_data:
@@ -1087,20 +1123,21 @@ def volcano_plot(
                 size_val = plot_df.get("neg_log_pval", pd.Series(4, index=plot_df.index))
             raw_sizes = size_val**1.3 * 8 * point_scale + 3 * point_scale
             sizes = np.clip(raw_sizes, min_size, max_size)
-
-        # Dense-cloud guidance (notebook / real-data tables)
-        if len(plot_df) > 400 and (s is None) and point_scale > 0.25:
-            logger.warning(
-                "volcano_plot: %d points with variable sizing (s is None). "
-                "For a cleaner dense cloud try s=8–12, alpha=0.45–0.6; "
-                "for classic two-sided colors use style='ggvolcano'.",
-                len(plot_df),
-            )
+            # Up/Down/NS categories: a residual-driven size would be an unexplained
+            # second encoding (it inflated Up genes). Dense clouds: large symbols merge
+            # into a blob. Both get one size unless sizing was tuned by the caller.
+            sizing_untouched = point_scale == 1.0 and min_size == 2 and max_size == 160
+            if sizing_untouched and (
+                colors_for_scatter is not None or len(plot_df) > _DENSE_CLOUD_N
+            ):
+                sizes = np.full(len(plot_df), 10.0 if len(plot_df) > _DENSE_CLOUD_N else 18.0)
+            sizes = np.asarray(sizes, dtype=float) * _marker_scale(fontsize)
 
         _register_scat_colormaps()
         # Sort so high-signal / significant points draw on top of dense background points.
+        # Magnitude, not signed value: strongly negative genes must not end up at the back.
         _order = np.argsort(
-            np.nan_to_num(np.asarray(color_values, dtype=float), nan=-np.inf)
+            np.nan_to_num(np.abs(np.asarray(color_values, dtype=float)), nan=-1.0)
             if colors_for_scatter is None
             else np.asarray(color_values, dtype=int),
             kind="mergesort",
@@ -1130,16 +1167,42 @@ def volcano_plot(
             )
         else:
             c_arr = np.asarray(color_vals_ord, dtype=float)
+            # Matplotlib draws NaN colors fully transparent: genes without a residual
+            # used to vanish from the volcano. Show them in gray and say so.
+            missing = ~np.isfinite(c_arr)
+            if missing.any() and "c" not in extra_scatter and "color" not in extra_scatter:
+                miss_kw = {
+                    **scatter_kwargs,
+                    "x": plot_df_ord["logFC"][missing],
+                    "y": plot_df_ord["neg_log_pval"][missing],
+                    "s": sizes_ord[missing],
+                    "zorder": 2,
+                }
+                ax.scatter(color="#C9C9C9", label=f"No value (n={int(missing.sum())})", **miss_kw)
+                c_arr = c_arr[~missing]
+                scatter_kwargs.update(
+                    x=plot_df_ord["logFC"][~missing],
+                    y=plot_df_ord["neg_log_pval"][~missing],
+                    s=sizes_ord[~missing],
+                )
+                ax.legend(loc="lower left", frameon=False, fontsize=_sub_fs(fontsize, 1.5))
             has_neg = bool(np.isfinite(c_arr).any() and np.nanmin(c_arr) < 0)
             resolved_cmap = (
-                cmap if (cmap != _DEFAULT_CMAP_DIVERGING or has_neg) else "scat_ScienceRed"
+                cmap
+                if cmap != _DEFAULT_CMAP_DIVERGING
+                else (_POINT_CMAP_DIVERGING if has_neg else "scat_ScienceRed")
             )
             if vmin is not None or vmax is not None or vcenter is not None:
                 color_norm = check_colornorm(vmin=vmin, vmax=vmax, vcenter=vcenter, values=c_arr)
             else:
                 color_norm = (
-                    _make_diverging_norm(c_arr, vcenter=0.0)
-                    if (has_neg and resolved_cmap == _DEFAULT_CMAP_DIVERGING)
+                    _make_diverging_norm(
+                        c_arr,
+                        vcenter=0.0,
+                        # One extreme gene should not wash out a genome-wide cloud.
+                        robust=99.5 if c_arr.size > _DENSE_CLOUD_N else None,
+                    )
+                    if (has_neg and resolved_cmap == _POINT_CMAP_DIVERGING)
                     else None
                 )
             scatter = ax.scatter(c=c_arr, cmap=resolved_cmap, norm=color_norm, **scatter_kwargs)
@@ -1184,7 +1247,7 @@ def volcano_plot(
                 ax.scatter(
                     plot_df_ord["logFC"].iloc[lbl_pos],
                     plot_df_ord["neg_log_pval"].iloc[lbl_pos],
-                    s=np.maximum(sizes_ord[lbl_pos], 14.0),
+                    s=np.maximum(sizes_ord[lbl_pos], 14.0 * _marker_scale(fontsize)),
                     facecolors="none",
                     edgecolors="#222222",
                     linewidths=0.6,
@@ -1208,16 +1271,8 @@ def volcano_plot(
             )
             texts.append(txt)
 
-        _maybe_repel_labels(
-            texts,
-            plot_df["logFC"].values,
-            plot_df["neg_log_pval"].values,
-            ax,
-            label_repel=label_repel,
-        )
-
-        ax.set_xlabel(r"$\log_2$ fold change", fontsize=fontsize)
-        ax.set_ylabel(r"$-\log_{10}(\mathrm{adj.}\ P)$", fontsize=fontsize)
+        ax.set_xlabel(_LABEL_LOG2FC, fontsize=fontsize)
+        ax.set_ylabel(_LABEL_NEGLOG10_PADJ, fontsize=fontsize)
         if title:
             ax.set_title(
                 title,
@@ -1227,14 +1282,21 @@ def volcano_plot(
             )
 
         if colors_for_scatter is None and cbar_label is not None:
-            cbar = fig.colorbar(scatter, ax=ax, shrink=0.55, pad=0.025, aspect=22)
+            cbar = fig.colorbar(
+                scatter,
+                ax=ax,
+                shrink=0.55,
+                pad=0.025,
+                aspect=22,
+                extend=_colorbar_extend(scatter.norm, scatter.get_array()),
+            )
             cbar.set_label(
                 cbar_label,
-                fontsize=max(6.5, fontsize - 0.5),
+                fontsize=_cbar_fs(fontsize),
                 rotation=270,
                 labelpad=11,
             )
-            _style_colorbar(cbar, labelsize=max(6.0, fontsize - 1.5))
+            _style_colorbar(cbar, labelsize=_sub_fs(fontsize, 1.5))
         elif colors_for_scatter is not None:
             # colors_for_scatter is [GRAY (0=NS), BLUE (1=Down), RED (2=Up)]
             cat_meta = [(1, "Down"), (0, "NS"), (2, "Up")]
@@ -1258,13 +1320,19 @@ def volcano_plot(
                 loc="upper left",
                 bbox_to_anchor=(1.02, 1.0),
                 frameon=False,
-                fontsize=max(6.5, fontsize - 1.5),
+                fontsize=_sub_fs(fontsize, 1.5),
             )
 
-        setup_ax(ax, labelsize=fontsize, ticksize=max(6.0, fontsize - 1.5))
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1.5))
 
-        # Note: constrained_layout=True at creation handles colorbar placement cleanly.
-        # Avoid tight_layout after colorbar/legends.
+        # Last: labels are placed for the final axes size (after colorbar and legend).
+        _maybe_repel_labels(
+            texts,
+            plot_df["logFC"].values,
+            plot_df["neg_log_pval"].values,
+            ax,
+            label_repel=label_repel,
+        )
 
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
         if return_data:

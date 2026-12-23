@@ -302,9 +302,7 @@ def test_enrich_dotplot_embedded_ax_does_not_raise(enrich_df):
     plt.close(fig)
 
 
-def test_volcano_dense_points_warns_when_s_is_none(results_df, caplog):
-    import logging
-
+def test_volcano_dense_points_use_one_compact_size_by_default():
     n = 450
     rng = np.random.default_rng(1)
     df = pd.DataFrame(
@@ -315,10 +313,10 @@ def test_volcano_dense_points_warns_when_s_is_none(results_df, caplog):
         },
         index=[f"gene{i}" for i in range(n)],
     )
-    with caplog.at_level(logging.WARNING, logger="scatrans.pl"):
-        fig, ax = scat.pl.volcano_plot(df, top_n=2, s=None, show=False)
+    fig, ax = scat.pl.volcano_plot(df, top_n=2, s=None, show=False)
+    sizes = ax.collections[0].get_sizes()
     plt.close(fig)
-    assert any("variable sizing" in r.message for r in caplog.records)
+    assert len(np.unique(sizes)) == 1 and sizes[0] <= 10
 
 
 def test_invalid_plot_context_raises(results_df):

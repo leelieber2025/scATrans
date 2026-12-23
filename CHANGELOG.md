@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `pl.volcano_plot`: genes whose residual (or `color_by`) is missing were drawn fully transparent; they are now gray with a legend count. Strongly negative residuals are no longer drawn underneath weaker points.
+- `pl.enrich_upsetplot` / `pl.enrich_vennplot`: the default `max_terms` cap (40 / 200) silently shrank the displayed set and intersection sizes. The default is now `None`; an explicit cap logs a warning.
+- `pl.enrich_dotplot`: different terms sharing their first 50 characters were merged into one row.
+- Styling applied through `use_style=True` was lost when the returned figure was saved later (text fell back to DejaVu Sans). Fonts are now stored on the figure.
+- Gene and term labels were placed before the colorbar and title changed the axes size, so they overlapped in the saved file.
+- `pl.gseaplot`: a permutation P of 0 is reported as `P < 1/nperm`, not `P = 0`.
+- `pl.volcano_3d`: non-negative scores use a sequential map instead of a diverging map centered mid-range.
+
+### Added
+
+- `pl.journal_figsize()` for Nature, Cell Press and Science column widths; `context="cell"` (85 mm).
+- `context=` for `volcano_3d`, `gamma_shrinkage_plot`, `velocity_phase_portraits`, `active_genes_heatmap`, `gseaplot`, `enrich_upsetplot`, `gene_upsetplot` and `enrich_vennplot`.
+- `scat_BuGyRd`: diverging map with a gray midpoint, so near-zero points stay visible on white.
+
+### Changed
+
+- Journal contexts (`"cns"`, `"cell"`, `"science"`) now draw at final printed size for every plotter: real column widths kept exactly on export, 7 pt text, 0.5 pt axes, Arial/Helvetica stack. `"cns"` was 3.5 x 3.0 in with 8 pt text; `"science"` is now 121 mm wide. `"cell"` used to be an alias of `"cns"`.
+- Labels are placed by a deterministic, layout-aware algorithm instead of adjustText.
+- Automatic diverging color limits are symmetric around the center.
+- `volcano_plot` uses one compact point size for more than 400 genes and for Up/Down/NS coloring, unless `s`, `point_scale`, `min_size` or `max_size` is set.
+- Term labels drop the trailing accession and wrap instead of being cut; it stays in the returned tables.
+
 ## [0.11.8] - 2026-12-23
 
 ### Added

@@ -68,20 +68,35 @@ Defaults are tuned for notebooks and docs, not full-page journal panels:
 | Knob | Default | Paper / Science export |
 |------|---------|------------------------|
 | `dpi` | **150** (figure) | `context="paper"` / `"science"` → 300, or set `dpi=` |
-| `figsize` | modest (~6×4.5) | `context="paper"` → ~7.2×5.4; `context="science"` → ~3.5×2.8 |
-| `fontsize` / gene labels | **10** / **8**, normal weight | `context="science"` → 8 / 6.5 pt; italic gene symbols |
+| `figsize` | modest (~6×4.5) | `context="paper"` → 7.2×5.4 in; `"cns"` → 89 mm, `"cell"` → 85 mm, `"science"` → 121 mm wide |
+| `fontsize` / gene labels | **10** / **8**, normal weight | journal contexts → 7 / 6 pt; italic gene symbols |
 | `top_n` (comet / volcano) | **8** / **6** | raise if you want more labels |
 | `save_path` | — | always ≥**300** dpi on disk; PDF/SVG keep editable TrueType / `<text>` |
 
 ```python
 scat.pl.set_science_style()                              # AAAS / Science preset (Arial/Helvetica, editable text)
 scat.pl.volcano_plot(all_results)                        # notebook defaults
-scat.pl.volcano_plot(all_results, context="science")     # Science compact panel (3.5×2.8 in, dpi=300)
+scat.pl.volcano_plot(all_results, context="cns")         # Nature single column (89 mm, 7 pt)
+scat.pl.volcano_plot(all_results, context="cell")        # Cell Press single column (85 mm)
+scat.pl.volcano_plot(all_results, context="science")     # Science two columns (121 mm)
 scat.pl.volcano_plot(all_results, context="paper")       # full-width paper panel (dpi=300)
 scat.pl.volcano_plot(all_results, save_path="fig.pdf")   # vector PDF, editable TrueType text
 fig, ax = scat.pl.volcano_plot(all_results, show=False)
 scat.pl.savefig(fig, "fig.pdf")  # same contract if you save the Figure yourself
 ```
+
+Journal contexts draw at final printed size, so place the PDF at 100 % scale. An
+explicit `figsize` always wins, and widths come from `journal_figsize`:
+
+```python
+size = scat.pl.journal_figsize("nature", "double", height_mm=80)
+scat.pl.volcano_plot(all_results, context="cns", figsize=size, title=None,
+                     save_path="fig1a.pdf")
+```
+
+Plotters with wide defaults (enrichment maps, Sankey, two-panel diagnostics) pick
+the nearest real column width themselves. Install Arial or Helvetica (or Liberation
+Sans, which has the same metrics) on the machine that renders the figures.
 
 Default volcano **`style` remains `"auto"`**, coloring by the nascent excess
 residual (`color_by="unspliced_excess_residual"`, legacy `velocity_residual`
@@ -371,9 +386,8 @@ so multipanel layouts do not clip an exterior legend.
   helpers for multipanel manuscript figure packs (default `fmt="pdf"`
   keeps editable text).
 
-Label repel on comet/volcano uses optional `adjustText`
-(`label_repel=True` by default). Pass `label_repel=False` to skip if the
-dependency is unavailable or labels should stay at data coordinates.
+Label placement is built in and deterministic; `label_repel=False` turns it off
+(`label_repel=True` by default). With it off, labels stay at their data coordinates.
 `comet_plot(..., positive_logfc_only=True)` (default) restricts the classic
 active-driver view to upregulated genes; set `False` for the full logFC
 range.

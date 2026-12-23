@@ -285,6 +285,18 @@ _CONTINUOUS_CMAP_DATA: dict[str, list[list[float]]] = {
         [0.7137, 0.1216, 0.1686],
         [0.6196, 0.0588, 0.1373],
     ],
+    # Same poles with a light-gray midpoint: near-zero *points* stay visible on white
+    "scat_BuGyRd": [
+        [0.0588, 0.3412, 0.6157],
+        [0.2510, 0.4902, 0.7373],
+        [0.5000, 0.6500, 0.8100],
+        [0.7000, 0.7600, 0.8300],
+        [0.8400, 0.8400, 0.8400],
+        [0.8700, 0.7300, 0.7000],
+        [0.8500, 0.5000, 0.4400],
+        [0.7600, 0.2300, 0.2200],
+        [0.6196, 0.0588, 0.1373],
+    ],
     # Warm cream–yellow–orange–crimson sequential (visible low-end floor on white)
     "scat_YlOrRd": [
         [0.97, 0.94, 0.86],
@@ -464,8 +476,14 @@ def _make_diverging_norm(
     vcenter: float = 0.0,
     vmin: float | str | None = None,
     vmax: float | str | None = None,
+    robust: float | None = None,
 ):
-    """Return TwoSlopeNorm centered at *vcenter* when finite values span it."""
+    """Diverging norm centered at *vcenter* when finite values span it.
+
+    Automatic limits are symmetric, so equal distances from the center get equal
+    color strength (separate limits per side made -1 look as strong as +3).
+    ``robust`` clips automatic limits at that percentile of ``|value - vcenter|``.
+    """
     arr = np.asarray(pd.to_numeric(values, errors="coerce"), dtype=float)
     fin = arr[np.isfinite(arr)]
     if fin.size == 0:
@@ -473,10 +491,29 @@ def _make_diverging_norm(
     lo = _resolve_vbound(vmin, fin, float(fin.min()))
     hi = _resolve_vbound(vmax, fin, float(fin.max()))
     if lo < vcenter < hi:
+        dist = np.abs(fin - vcenter)
+        bound = float(np.percentile(dist, robust)) if robust is not None else float(dist.max())
+        bound = bound or float(dist.max())
+        if vmin is None:
+            lo = vcenter - bound
+        if vmax is None:
+            hi = vcenter + bound
         return TwoSlopeNorm(vmin=lo, vcenter=vcenter, vmax=hi)
     if lo >= hi:
         return Normalize(vmin=lo - 1.0, vmax=lo + 1.0)
     return Normalize(vmin=lo, vmax=hi)
+
+
+def _colorbar_extend(norm, values) -> str:
+    """``extend=`` for a colorbar whose norm clips some of *values*."""
+    arr = np.asarray(values, dtype=float)
+    fin = arr[np.isfinite(arr)]
+    if norm is None or norm.vmin is None or norm.vmax is None or not fin.size:
+        return "neither"
+    low, high = bool(fin.min() < norm.vmin), bool(fin.max() > norm.vmax)
+    return {(True, True): "both", (True, False): "min", (False, True): "max"}.get(
+        (low, high), "neither"
+    )
 
 
 def colors_from_uns(

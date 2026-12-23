@@ -23,9 +23,18 @@ from ..enrich.temporal import (
     _pattern,
 )
 from ._palettes import get_cmap
-from ._style import _maybe_repel_labels, _resolve_display_params, _style_context_if
+from ._style import (
+    _cbar_fs,
+    _is_journal_context,
+    _marker_scale,
+    _maybe_repel_labels,
+    _resolve_display_params,
+    _style_context_if,
+    _sub_fs,
+    _use_constrained_layout,
+)
 from ._temporal import PATTERN_COLORS, _comparison
-from ._utils import _save_and_maybe_show
+from ._utils import _save_and_maybe_show, _strip_term_id
 
 # Nature NPG (ggsci::pal_npg) high-contrast publication palette for conditions
 _CONDITION_PALETTE = (
@@ -74,6 +83,10 @@ def _format_term_label(
     max_label_len: int | None = 45,
 ) -> str:
     base = str(term_name) if pd.notna(term_name) and str(term_name).strip() else str(term_id)
+    # The accession is in the returned table; in a label it only eats the space the
+    # name needs ("cellular response to interleukin-1 (GO:00713…").
+    stripped = _strip_term_id(base)
+    base = stripped or base
     if show_database and database:
         base = f"[{database}] {base}"
     return _truncate_label(base, max_label_len)
@@ -510,6 +523,7 @@ def compare_lollipop_plot(
         dpi=dpi,
         fontsize=fontsize,
         label_fontsize=None,
+        default_figsize=default_figsize,
     )
 
     p_type_resolved = comp.metadata.get("p_type", "adj")
@@ -557,7 +571,7 @@ def compare_lollipop_plot(
         size_matrix = np.full((n_terms, len(conds)), 72.0, dtype=float)
         size_lo, size_hi = 0.0, 0.0
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         created = ax is None
         if created:
             fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
@@ -602,7 +616,7 @@ def compare_lollipop_plot(
                         [x1, x2],
                         [y, y],
                         color=line_color,
-                        linewidth=2.0,
+                        linewidth=(2.0) * _marker_scale(fontsize) ** 0.5,
                         alpha=0.72,
                         zorder=2,
                         solid_capstyle="round",
@@ -632,10 +646,10 @@ def compare_lollipop_plot(
                     ax.scatter(
                         [xv],
                         [y],
-                        s=float(size_matrix[i, col_idx]),
+                        s=float(size_matrix[i, col_idx]) * _marker_scale(fontsize),
                         facecolor=col_hex if is_sig else "#FFFFFF",
                         edgecolor=col_hex,
-                        linewidth=1.5 if not is_sig else 0.9,
+                        linewidth=(1.5 if not is_sig else 0.9) * _marker_scale(fontsize) ** 0.5,
                         zorder=3.5 if col_idx == 1 else 3.0,
                     )
 
@@ -659,17 +673,17 @@ def compare_lollipop_plot(
                         [0.0, xv],
                         [yi, yi],
                         color=col_hex,
-                        linewidth=1.6,
+                        linewidth=(1.6) * _marker_scale(fontsize) ** 0.5,
                         alpha=0.65 if is_sig else 0.35,
                         zorder=2,
                     )
                     ax.scatter(
                         [xv],
                         [yi],
-                        s=float(size_matrix[i, c_idx]),
+                        s=float(size_matrix[i, c_idx]) * _marker_scale(fontsize),
                         facecolor=col_hex if is_sig else "#FFFFFF",
                         edgecolor=col_hex,
-                        linewidth=1.4 if not is_sig else 0.8,
+                        linewidth=(1.4 if not is_sig else 0.8) * _marker_scale(fontsize) ** 0.5,
                         zorder=3,
                     )
             ax.set_xlabel(metric_label, fontsize=fontsize)
@@ -694,21 +708,28 @@ def compare_lollipop_plot(
                     if dv < -1e-9
                     else _DELTA_NEUTRAL_COLOR
                 )
-                ax.plot([0.0, dv], [y, y], color=col_hex, linewidth=2.0, alpha=0.75, zorder=2)
+                ax.plot(
+                    [0.0, dv],
+                    [y, y],
+                    color=col_hex,
+                    linewidth=(2.0) * _marker_scale(fontsize) ** 0.5,
+                    alpha=0.75,
+                    zorder=2,
+                )
                 ax.scatter(
                     [dv],
                     [y],
-                    s=float(max_sz[i]),
+                    s=float(max_sz[i]) * _marker_scale(fontsize),
                     facecolor=col_hex if any_sig[i] else "#FFFFFF",
                     edgecolor=col_hex,
-                    linewidth=1.5 if not any_sig[i] else 0.9,
+                    linewidth=(1.5 if not any_sig[i] else 0.9) * _marker_scale(fontsize) ** 0.5,
                     zorder=3,
                 )
             ax.set_xlabel(f"Δ {metric_label} ({c2} − {c1})", fontsize=fontsize)
             default_title = f"Pathway Change: Δ({c2} − {c1})"
 
         ax.set_yticks(y_positions)
-        ax.set_yticklabels(labels, fontsize=max(fontsize - 0.5, 7.5))
+        ax.set_yticklabels(labels, fontsize=_sub_fs(fontsize, 0.5))
         ax.set_ylim(-0.7, n_terms - 0.3)
 
         # Optional right-side delta text annotations
@@ -728,11 +749,11 @@ def compare_lollipop_plot(
                         f"{dv:+.2f}",
                         va="center",
                         ha="left",
-                        fontsize=max(fontsize - 1.5, 7.0),
+                        fontsize=_sub_fs(fontsize, 1.5),
                         color=txt_col,
                     )
 
-        ax.set_title(default_title if title is None else title, fontsize=fontsize + 1, pad=10)
+        ax.set_title(default_title if title is None else title, fontsize=fontsize + 0.5, pad=6)
 
         # Build clean legend outside right
         handles = []
@@ -746,7 +767,7 @@ def compare_lollipop_plot(
                         color="none",
                         markerfacecolor=cond_color_map[cname],
                         markeredgecolor=cond_color_map[cname],
-                        markersize=7,
+                        markersize=7 * _marker_scale(fontsize) ** 0.5,
                         label=str(cname),
                     )
                 )
@@ -758,8 +779,8 @@ def compare_lollipop_plot(
                         [0],
                         marker="o",
                         color=_DELTA_UP_COLOR,
-                        linewidth=1.8,
-                        markersize=6.5,
+                        linewidth=(1.8) * _marker_scale(fontsize) ** 0.5,
+                        markersize=6.5 * _marker_scale(fontsize) ** 0.5,
                         label=f"Higher in {conds[1]}",
                     ),
                     Line2D(
@@ -767,8 +788,8 @@ def compare_lollipop_plot(
                         [0],
                         marker="o",
                         color=_DELTA_DOWN_COLOR,
-                        linewidth=1.8,
-                        markersize=6.5,
+                        linewidth=(1.8) * _marker_scale(fontsize) ** 0.5,
+                        markersize=6.5 * _marker_scale(fontsize) ** 0.5,
                         label=f"Higher in {conds[0]}",
                     ),
                 ]
@@ -785,7 +806,7 @@ def compare_lollipop_plot(
                     color="none",
                     markerfacecolor="#555555",
                     markeredgecolor="#555555",
-                    markersize=6.5,
+                    markersize=6.5 * _marker_scale(fontsize) ** 0.5,
                     label=f"Sig ({p_label} ≤ {cutoff:g})",
                 ),
                 Line2D(
@@ -796,26 +817,43 @@ def compare_lollipop_plot(
                     markerfacecolor="#FFFFFF",
                     markeredgecolor="#555555",
                     markeredgewidth=1.4,
-                    markersize=6.5,
+                    markersize=6.5 * _marker_scale(fontsize) ** 0.5,
                     label="Not significant",
                 ),
             ]
         )
         if size_norm is not None and size_hi > size_lo:
-            s_title = f"-log10({p_label})" if size_norm == "fdr" else "Gene set size"
-            handles.append(Line2D([0], [0], color="none", label=f"Size: {s_title}"))
+            s_title = f"−log10({p_label})" if size_norm == "fdr" else "Gene set size"
+            handles.append(Line2D([0], [0], color="none", label=s_title))
+            for v in np.linspace(size_lo, size_hi, 3):
+                area = 42.0 + (v - size_lo) / (size_hi - size_lo) * (145.0 - 42.0)
+                shown = f"{v:.1f}" if size_norm == "fdr" else f"{v:.0f}"
+                if size_norm == "fdr" and v >= 10.0:
+                    shown = "≥10"
+                handles.append(
+                    Line2D(
+                        [0],
+                        [0],
+                        marker="o",
+                        color="none",
+                        markerfacecolor="#BBBBBB",
+                        markeredgecolor="none",
+                        markersize=float(np.sqrt(area * _marker_scale(fontsize))),
+                        label=shown,
+                    )
+                )
 
         ax.legend(
             handles=handles,
             loc="upper left",
             bbox_to_anchor=(1.02, 1.0),
             frameon=False,
-            fontsize=max(fontsize - 1.2, 7.5),
+            fontsize=_sub_fs(fontsize, 1.2),
             borderaxespad=0.0,
         )
 
         if created:
-            fig.tight_layout()
+            _use_constrained_layout(fig)
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
 
     if return_data:
@@ -963,7 +1001,12 @@ def compare_enrichment_scatter(
         df["is_highlighted"] = False
 
     figsize, dpi, fontsize, _ = _resolve_display_params(
-        context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+        context,
+        figsize=figsize,
+        dpi=dpi,
+        fontsize=fontsize,
+        label_fontsize=None,
+        default_figsize=(7.6, 6.4),
     )
     p_type_resolved = comp.metadata.get("p_type", "adj")
     metric_label = _metric_axis_label(resolved_metric, p_type_resolved)
@@ -983,7 +1026,7 @@ def compare_enrichment_scatter(
     else:
         sizes = np.full(len(df), 50.0, dtype=float)
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         created = ax is None
         if created:
             fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
@@ -1011,7 +1054,7 @@ def compare_enrichment_scatter(
                 ax.scatter(
                     xv[mask],
                     yv[mask],
-                    s=sizes[mask],
+                    s=sizes[mask] * _marker_scale(fontsize),
                     c=col,
                     alpha=0.45 if is_bg else 0.85,
                     edgecolor="#FFFFFF",
@@ -1026,7 +1069,7 @@ def compare_enrichment_scatter(
                         color="none",
                         markerfacecolor=col,
                         markeredgecolor="#FFFFFF",
-                        markersize=7,
+                        markersize=7 * _marker_scale(fontsize) ** 0.5,
                         label=pat,
                     )
                 )
@@ -1041,7 +1084,7 @@ def compare_enrichment_scatter(
                 ax.scatter(
                     xv[mask],
                     yv[mask],
-                    s=sizes[mask],
+                    s=sizes[mask] * _marker_scale(fontsize),
                     c=col,
                     alpha=0.82,
                     edgecolor="#FFFFFF",
@@ -1056,7 +1099,7 @@ def compare_enrichment_scatter(
                         color="none",
                         markerfacecolor=col,
                         markeredgecolor="#FFFFFF",
-                        markersize=7,
+                        markersize=7 * _marker_scale(fontsize) ** 0.5,
                         label=str(db),
                     )
                 )
@@ -1066,7 +1109,7 @@ def compare_enrichment_scatter(
             cbar_mappable = ax.scatter(
                 xv,
                 yv,
-                s=sizes,
+                s=sizes * _marker_scale(fontsize),
                 c=df["delta"].to_numpy(),
                 cmap=get_cmap("scat_BuRd"),
                 norm=norm,
@@ -1081,10 +1124,10 @@ def compare_enrichment_scatter(
             ax.scatter(
                 xv[hi_mask],
                 yv[hi_mask],
-                s=sizes[hi_mask] * 1.35,
+                s=sizes[hi_mask] * 1.35 * _marker_scale(fontsize),
                 facecolor="none",
                 edgecolor="#111111",
-                linewidth=1.5,
+                linewidth=(1.5) * _marker_scale(fontsize) ** 0.5,
                 zorder=4,
             )
 
@@ -1139,12 +1182,18 @@ def compare_enrichment_scatter(
                         thr, color="#777777", linestyle=":", linewidth=0.85, alpha=0.7, zorder=1
                     )
 
-        if show_quadrant_counts and resolved_metric in {"nes", "signed_neg_log10_fdr"}:
+        # Quadrants only exist on the plot when an axis crosses zero.
+        crosses_zero = xlim[0] < 0 < xlim[1] or ylim[0] < 0 < ylim[1]
+        if (
+            show_quadrant_counts
+            and crosses_zero
+            and resolved_metric in {"nes", "signed_neg_log10_fdr"}
+        ):
             q_pp = int(((xv > 0) & (yv > 0)).sum())
             q_np = int(((xv < 0) & (yv > 0)).sum())
             q_nn = int(((xv < 0) & (yv < 0)).sum())
             q_pn = int(((xv > 0) & (yv < 0)).sum())
-            q_kw = {"fontsize": max(fontsize - 1.8, 7.0), "color": "#555555", "alpha": 0.85}
+            q_kw = {"fontsize": _sub_fs(fontsize, 1.8), "color": "#555555", "alpha": 0.85}
             ax.text(
                 0.98, 0.97, f"Both + : {q_pp}", transform=ax.transAxes, ha="right", va="top", **q_kw
             )
@@ -1189,7 +1238,7 @@ def compare_enrichment_scatter(
                     transform=ax.transAxes,
                     ha="left",
                     va="top",
-                    fontsize=max(fontsize - 1.5, 7.5),
+                    fontsize=_sub_fs(fontsize, 1.5),
                     color="#222222",
                     bbox={
                         "boxstyle": "round,pad=0.25",
@@ -1214,7 +1263,8 @@ def compare_enrichment_scatter(
             to_label.update(cand)
 
         texts = []
-        for k in to_label:
+        labelled = [k for k in df.index if k in to_label]  # reproducible order
+        for k in labelled:
             row = df.loc[k]
             lbl = _format_term_label(
                 k[0],
@@ -1227,7 +1277,7 @@ def compare_enrichment_scatter(
                 float(row["x"]),
                 float(row["y"]),
                 lbl,
-                fontsize=max(fontsize - 2.0, 6.8),
+                fontsize=_sub_fs(fontsize, 2.0),
                 color="#111111",
                 fontweight="bold" if row["is_highlighted"] else "normal",
                 bbox={
@@ -1240,9 +1290,6 @@ def compare_enrichment_scatter(
                 zorder=5,
             )
             texts.append(t)
-        if texts and repel_labels:
-            _maybe_repel_labels(texts, xv, yv, ax, label_repel=True)
-
         ax.set_xlabel(f"{c1} ({metric_label})", fontsize=fontsize)
         ax.set_ylabel(f"{c2} ({metric_label})", fontsize=fontsize)
         ax.set_title(
@@ -1253,19 +1300,25 @@ def compare_enrichment_scatter(
 
         if cbar_mappable is not None:
             cbar = fig.colorbar(cbar_mappable, ax=ax, shrink=0.72, pad=0.03)
-            cbar.set_label(f"Δ {metric_label} ({c2} − {c1})", fontsize=max(fontsize - 0.5, 8.0))
+            cbar.set_label(f"Δ {metric_label} ({c2} − {c1})", fontsize=_cbar_fs(fontsize))
         elif legend_handles:
             ax.legend(
                 handles=legend_handles,
                 loc="upper left",
                 bbox_to_anchor=(1.02, 1.0),
                 frameon=False,
-                fontsize=max(fontsize - 1.4, 7.5),
+                fontsize=_sub_fs(fontsize, 1.4),
                 borderaxespad=0.0,
             )
 
         if created:
-            fig.tight_layout()
+            _use_constrained_layout(fig)
+        if texts and repel_labels:
+            areas = np.asarray(sizes, dtype=float) * _marker_scale(fontsize)
+            by_term = dict(zip(df.index, areas))
+            _maybe_repel_labels(
+                texts, xv, yv, ax, label_repel=True, marker_areas=[by_term[k] for k in labelled]
+            )
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
 
     if return_data:
@@ -1445,7 +1498,12 @@ def temporal_enrichment_heatmap(
         dpi=dpi,
         fontsize=fontsize,
         label_fontsize=None,
+        default_figsize=(default_w, default_h),
     )
+    if _is_journal_context(context):
+        shrink = float(fontsize) / 10.0
+        label_width_in *= shrink * 0.8  # Arial runs narrower than the DejaVu estimate
+        right_panel_in *= shrink
 
     p_type_resolved = comp.metadata.get("p_type", "adj")
     metric_label = _metric_axis_label(resolved_metric, p_type_resolved)
@@ -1489,7 +1547,7 @@ def temporal_enrichment_heatmap(
             hi = lo + 1.0
         norm = Normalize(vmin=lo, vmax=hi)
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         created = ax is None
         if created:
             # Reserve explicit margins so long row labels & right-side colorbar/legend
@@ -1508,7 +1566,7 @@ def temporal_enrichment_heatmap(
         ax.set_xticks(np.arange(n_cols))
         ax.set_xticklabels([str(c) for c in conds], fontsize=fontsize)
         ax.set_yticks(np.arange(n_rows))
-        ax.set_yticklabels(row_labels, fontsize=max(fontsize - 0.8, 7.5))
+        ax.set_yticklabels(row_labels, fontsize=_sub_fs(fontsize, 0.8))
         ax.set_xticks(np.arange(-0.5, n_cols, 1), minor=True)
         ax.set_yticks(np.arange(-0.5, n_rows, 1), minor=True)
         ax.grid(which="minor", color="#FFFFFF", linestyle="-", linewidth=1.1)
@@ -1527,7 +1585,7 @@ def temporal_enrichment_heatmap(
                         "×",
                         ha="center",
                         va="center",
-                        fontsize=max(fontsize - 1.5, 7.0),
+                        fontsize=_sub_fs(fontsize, 1.5),
                         color="#9AA0A6",
                     )
                     continue
@@ -1586,7 +1644,12 @@ def temporal_enrichment_heatmap(
             # Horizontal dividers between groups
             for r in range(1, n_rows):
                 if group_labels[r] != group_labels[r - 1]:
-                    ax.axhline(r - 0.5, color="#222222", linewidth=1.3, zorder=5)
+                    ax.axhline(
+                        r - 0.5,
+                        color="#222222",
+                        linewidth=(1.3) * _marker_scale(fontsize) ** 0.5,
+                        zorder=5,
+                    )
 
             for g in unique_groups:
                 group_legend_handles.append(
@@ -1605,8 +1668,8 @@ def temporal_enrichment_heatmap(
                     loc="upper left",
                     bbox_to_anchor=(1.04, 1.0),
                     frameon=False,
-                    fontsize=max(fontsize - 1.4, 7.5),
-                    title_fontsize=max(fontsize - 0.8, 8.0),
+                    fontsize=_sub_fs(fontsize, 1.4),
+                    title_fontsize=_sub_fs(fontsize, 0.8),
                     borderaxespad=0.0,
                 )
                 cbar_h = min(0.36, pos.height * 0.48)
@@ -1625,11 +1688,11 @@ def temporal_enrichment_heatmap(
                     loc="upper left",
                     bbox_to_anchor=(1.22, 1.0),
                     frameon=False,
-                    fontsize=max(fontsize - 1.5, 7.2),
-                    title_fontsize=max(fontsize - 1.0, 7.8),
+                    fontsize=_sub_fs(fontsize, 1.5),
+                    title_fontsize=_sub_fs(fontsize, 1.0),
                     borderaxespad=0.0,
                 )
-        cbar.set_label(metric_label, fontsize=max(fontsize - 0.5, 8.0))
+        cbar.set_label(metric_label, fontsize=_cbar_fs(fontsize))
 
         p_label = "p" if p_type_resolved == "nominal" else "FDR"
         subtitle = f"  (* {p_label}≤{cutoff:g}, ** ≤0.01, *** ≤0.001)" if show_significance else ""
@@ -1862,12 +1925,21 @@ def compare_module_plot(
                 max(7.5, 0.085 * max_lbl + 0.9 * len(conds) + (3.6 if use_comp_panel else 2.2)),
             )
         figsize = (base_w, base_h)
+        auto_size = figsize
+    else:
+        auto_size = (0.0, 0.0)  # explicit size: never rescale
 
     figsize, dpi, fontsize, _ = _resolve_display_params(
-        context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+        context,
+        figsize=figsize,
+        dpi=dpi,
+        fontsize=fontsize,
+        label_fontsize=None,
+        default_figsize=auto_size,
+        default_fontsize=9.5,
     )
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         created = ax is None
         ax_comp = None
         if created:
@@ -1937,7 +2009,7 @@ def compare_module_plot(
                             [y_pos[i] - 0.14, y_pos[i] - 0.14],
                             color=cond_cmap[c1],
                             alpha=0.35,
-                            linewidth=2.2,
+                            linewidth=(2.2) * _marker_scale(fontsize) ** 0.5,
                             solid_capstyle="round",
                             zorder=2,
                         )
@@ -1947,7 +2019,7 @@ def compare_module_plot(
                             [y_pos[i] + 0.14, y_pos[i] + 0.14],
                             color=cond_cmap[c2],
                             alpha=0.35,
-                            linewidth=2.2,
+                            linewidth=(2.2) * _marker_scale(fontsize) ** 0.5,
                             solid_capstyle="round",
                             zorder=2,
                         )
@@ -1981,7 +2053,7 @@ def compare_module_plot(
                             [x1[i], x2[i]],
                             [y_pos[i], y_pos[i]],
                             color=col,
-                            lw=1.6,
+                            lw=(1.6) * _marker_scale(fontsize) ** 0.5,
                             alpha=0.75,
                             zorder=3,
                         )
@@ -2000,7 +2072,7 @@ def compare_module_plot(
                             f"{dx:+.2f}",
                             va="center",
                             ha="left",
-                            fontsize=max(fontsize - 2.0, 7.0),
+                            fontsize=_sub_fs(fontsize, 2.0),
                             color=col,
                             fontweight="semibold",
                             zorder=5,
@@ -2020,7 +2092,7 @@ def compare_module_plot(
                     ax.scatter(
                         vals[sig_mask],
                         y_pos[sig_mask],
-                        s=sizes[sig_mask],
+                        s=sizes[sig_mask] * _marker_scale(fontsize),
                         color=col,
                         edgecolors="white",
                         linewidths=0.9,
@@ -2030,7 +2102,7 @@ def compare_module_plot(
                     ax.scatter(
                         vals[ns_mask],
                         y_pos[ns_mask],
-                        s=sizes[ns_mask],
+                        s=sizes[ns_mask] * _marker_scale(fontsize),
                         facecolors="white",
                         edgecolors=col,
                         linewidths=1.4,
@@ -2049,7 +2121,7 @@ def compare_module_plot(
                     marker="o",
                     color="w",
                     markerfacecolor=cond_cmap[c1],
-                    markersize=7.5,
+                    markersize=7.5 * _marker_scale(fontsize) ** 0.5,
                     label=str(c1),
                 ),
                 Line2D(
@@ -2058,7 +2130,7 @@ def compare_module_plot(
                     marker="o",
                     color="w",
                     markerfacecolor=cond_cmap[c2],
-                    markersize=7.5,
+                    markersize=7.5 * _marker_scale(fontsize) ** 0.5,
                     label=str(c2),
                 ),
                 Line2D(
@@ -2067,7 +2139,7 @@ def compare_module_plot(
                     marker="o",
                     color="w",
                     markerfacecolor="#555555",
-                    markersize=5.0,
+                    markersize=5.0 * _marker_scale(fontsize) ** 0.5,
                     label="25% sig",
                 ),
                 Line2D(
@@ -2076,7 +2148,7 @@ def compare_module_plot(
                     marker="o",
                     color="w",
                     markerfacecolor="#555555",
-                    markersize=9.5,
+                    markersize=9.5 * _marker_scale(fontsize) ** 0.5,
                     label="100% sig",
                 ),
                 Line2D(
@@ -2087,7 +2159,7 @@ def compare_module_plot(
                     markerfacecolor="white",
                     markeredgecolor="#555555",
                     markeredgewidth=1.3,
-                    markersize=6.5,
+                    markersize=6.5 * _marker_scale(fontsize) ** 0.5,
                     label="NS",
                 ),
             ]
@@ -2097,7 +2169,7 @@ def compare_module_plot(
                 bbox_to_anchor=(0.5, 1.01),
                 ncol=len(legend_handles),
                 frameon=False,
-                fontsize=max(fontsize - 1.5, 7.5),
+                fontsize=_sub_fs(fontsize, 1.5),
                 handletextpad=0.35,
                 columnspacing=0.9,
             )
@@ -2138,7 +2210,7 @@ def compare_module_plot(
                     np.full(fin.sum(), ci, dtype=float),
                     y_pos[fin],
                     c=col_v[fin],
-                    s=sizes[fin],
+                    s=sizes[fin] * _marker_scale(fontsize),
                     cmap=resolved_cmap,
                     norm=norm,
                     edgecolors=edges[fin],
@@ -2158,10 +2230,10 @@ def compare_module_plot(
                     fraction=0.045,
                     aspect=28,
                 )
-                cbar.set_label(metric_label, fontsize=max(fontsize - 1.0, 8.0))
+                cbar.set_label(metric_label, fontsize=_cbar_fs(fontsize))
 
         ax.set_yticks(y_pos)
-        ax.set_yticklabels(labels, fontsize=max(fontsize - 0.5, 8.0))
+        ax.set_yticklabels(labels, fontsize=_sub_fs(fontsize, 0.5))
         ax.set_ylim(-0.6, n_rows - 0.4)
         ax.invert_yaxis()
         ax.spines["top"].set_visible(False)
@@ -2204,12 +2276,12 @@ def compare_module_plot(
                     f"{int(lefts[i])}",
                     va="center",
                     ha="left",
-                    fontsize=max(fontsize - 1.8, 7.2),
+                    fontsize=_sub_fs(fontsize, 1.8),
                     color="#374151",
                 )
             ax_comp.set_xlim(0, max_cnt * 1.24)
-            ax_comp.set_xlabel("Terms", fontsize=max(fontsize - 0.5, 8.0))
-            ax_comp.set_title("Pattern mix", fontsize=max(fontsize - 0.5, 8.5), pad=6)
+            ax_comp.set_xlabel("Terms", fontsize=_sub_fs(fontsize, 0.5))
+            ax_comp.set_title("Pattern mix", fontsize=_sub_fs(fontsize, 0.5), pad=6)
             ax_comp.tick_params(axis="y", left=False, labelleft=False)
             ax_comp.spines["top"].set_visible(False)
             ax_comp.spines["right"].set_visible(False)
@@ -2224,9 +2296,9 @@ def compare_module_plot(
                     loc="upper left",
                     bbox_to_anchor=(1.02, 1.0),
                     frameon=False,
-                    fontsize=max(fontsize - 2.0, 7.0),
+                    fontsize=_sub_fs(fontsize, 2.0),
                     title="Term pattern",
-                    title_fontsize=max(fontsize - 1.5, 7.5),
+                    title_fontsize=_sub_fs(fontsize, 1.5),
                     borderaxespad=0.0,
                 )
 
@@ -2236,9 +2308,7 @@ def compare_module_plot(
             else "Temporal Functional Module Comparison"
         )
         if created and ax_comp is not None:
-            fig.suptitle(
-                default_title if title is None else title, fontsize=fontsize + 1.0, y=0.995
-            )
+            fig.suptitle(default_title if title is None else title, fontsize=fontsize + 0.5)
         else:
             ax.set_title(
                 default_title if title is None else title,
@@ -2246,6 +2316,8 @@ def compare_module_plot(
                 pad=24 if resolved_style == "dumbbell" else 10,
             )
 
+        if created:
+            _use_constrained_layout(fig)
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
 
     if return_data:
@@ -2363,10 +2435,16 @@ def compare_module_scatter(
     )
 
     figsize, dpi, fontsize, _ = _resolve_display_params(
-        context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+        context,
+        figsize=figsize,
+        dpi=dpi,
+        fontsize=fontsize,
+        label_fontsize=None,
+        default_figsize=(9.5, 6.8),
+        default_fontsize=9.5,
     )
 
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         created = ax is None
         if created:
             fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
@@ -2430,7 +2508,7 @@ def compare_module_scatter(
                         [y[i], y[i]],
                         color="#9AA0A6",
                         alpha=0.45,
-                        lw=1.2,
+                        lw=(1.2) * _marker_scale(fontsize) ** 0.5,
                         zorder=2,
                     )
                 if np.isfinite(ly2[i]) and np.isfinite(hy2[i]):
@@ -2439,7 +2517,7 @@ def compare_module_scatter(
                         [ly2[i], hy2[i]],
                         color="#9AA0A6",
                         alpha=0.45,
-                        lw=1.2,
+                        lw=(1.2) * _marker_scale(fontsize) ** 0.5,
                         zorder=2,
                     )
 
@@ -2449,7 +2527,7 @@ def compare_module_scatter(
             ax.scatter(
                 x,
                 y,
-                s=sizes,
+                s=sizes * _marker_scale(fontsize),
                 c=colors,
                 alpha=0.9,
                 edgecolors="white",
@@ -2466,7 +2544,7 @@ def compare_module_scatter(
                     marker="o",
                     color="w",
                     markerfacecolor=PATTERN_COLORS.get(p, "#9E9E9E"),
-                    markersize=7.5,
+                    markersize=7.5 * _marker_scale(fontsize) ** 0.5,
                     label=p,
                 )
                 for p in seen_pats
@@ -2477,8 +2555,8 @@ def compare_module_scatter(
                 loc="upper left",
                 bbox_to_anchor=(1.02, 1.0),
                 frameon=False,
-                fontsize=max(fontsize - 1.5, 7.5),
-                title_fontsize=max(fontsize - 1.0, 8.0),
+                fontsize=_sub_fs(fontsize, 1.5),
+                title_fontsize=_sub_fs(fontsize, 1.0),
             )
         else:
             delta_vals = work["delta"].to_numpy(dtype=float)
@@ -2486,7 +2564,7 @@ def compare_module_scatter(
             sc = ax.scatter(
                 x,
                 y,
-                s=sizes,
+                s=sizes * _marker_scale(fontsize),
                 c=delta_vals,
                 cmap=get_cmap("scat_BuRd")
                 if cmap is None
@@ -2498,12 +2576,12 @@ def compare_module_scatter(
                 zorder=4,
             )
             cbar = fig.colorbar(sc, ax=ax, shrink=0.68, pad=0.03)
-            cbar.set_label(f"Δ ({c2} − {c1})", fontsize=max(fontsize - 0.8, 8.0))
+            cbar.set_label(f"Δ ({c2} − {c1})", fontsize=_cbar_fs(fontsize))
 
         # Subtle quadrant / diagonal corner annotations
         if show_quadrant_labels and resolved_metric in {"nes", "signed_neg_log10_fdr"}:
             q_kw = {
-                "fontsize": max(fontsize - 2.0, 7.2),
+                "fontsize": _sub_fs(fontsize, 2.0),
                 "color": "#6B7280",
                 "alpha": 0.85,
                 "zorder": 2,
@@ -2620,7 +2698,7 @@ def compare_module_scatter(
             ax.scatter(
                 x[label_indices],
                 y[label_indices],
-                s=sizes[label_indices],
+                s=sizes[label_indices] * _marker_scale(fontsize),
                 facecolors="none",
                 edgecolors="#111827",
                 linewidths=1.4,
@@ -2652,7 +2730,7 @@ def compare_module_scatter(
                         xytext=(x_anc, y_slot),
                         ha=ha,
                         va="center",
-                        fontsize=max(fontsize - 1.6, 7.4),
+                        fontsize=_sub_fs(fontsize, 1.6),
                         color="#111827",
                         bbox=bbox_kw,
                         arrowprops={
@@ -2680,7 +2758,7 @@ def compare_module_scatter(
                     x[i],
                     y[i],
                     lbl,
-                    fontsize=max(fontsize - 1.5, 7.5),
+                    fontsize=_sub_fs(fontsize, 1.5),
                     color="#1F2933",
                     zorder=5,
                 )
@@ -2696,6 +2774,8 @@ def compare_module_scatter(
             fontsize=fontsize + 0.8,
             pad=10,
         )
+        if created:
+            _use_constrained_layout(fig)
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
 
     if return_data:

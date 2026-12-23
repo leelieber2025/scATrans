@@ -29,8 +29,14 @@ from ..enrich.temporal import (
     _normalize_terms_filter,
     prepare_comparative_enrichment,
 )
-from ._style import _maybe_repel_labels, _resolve_display_params, _style_context_if
-from ._utils import _save_and_maybe_show
+from ._style import (
+    _LABEL_NEGLOG10,
+    _maybe_repel_labels,
+    _resolve_display_params,
+    _style_context_if,
+    _sub_fs,
+)
+from ._utils import _save_and_maybe_show, _strip_term_id, _wrap_term
 
 PATTERN_COLORS = {
     "Persistent positive": "#C84343",
@@ -103,7 +109,7 @@ def _draw_sector_key(fig, order, fontsize, bbox, condition_colors=None):
             str(cond),
             ha=ha,
             va=va,
-            fontsize=max(fontsize - 1.5, 6.8),
+            fontsize=_sub_fs(fontsize, 1.5),
             color="#222222",
             fontweight="medium" if condition_colors is not None else "normal",
         )
@@ -249,6 +255,15 @@ def _deconflict_module_labels(fig, axis, annotations: list, pad_px: float = 5.0)
     if changed:
         axis.set_xlim(xlim)
         axis.set_ylim(ylim)
+
+
+def _radius_to_area(fig, axis, radii) -> np.ndarray:
+    """Convert node radii in data units to marker areas in points^2."""
+    if hasattr(fig, "draw_without_rendering"):
+        fig.draw_without_rendering()
+    scale = axis.transData.transform([(0.0, 0.0), (1.0, 0.0)])
+    pt_per_unit = (scale[1, 0] - scale[0, 0]) * 72.0 / fig.dpi
+    return np.pi * (np.asarray(radii, dtype=float) * pt_per_unit) ** 2
 
 
 def _term_priority_key(
@@ -519,7 +534,13 @@ def compare_enrichment_map(
     is unchanged.
     """
     figsize, dpi, fontsize, _ = _resolve_display_params(
-        context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+        context,
+        figsize=figsize,
+        dpi=dpi,
+        fontsize=fontsize,
+        label_fontsize=None,
+        default_figsize=(12, 10),
+        default_fontsize=9,
     )
     if level not in {"term", "module"}:
         raise ValueError("level must be 'term' or 'module'")
@@ -810,9 +831,7 @@ def compare_enrichment_map(
         if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
             raise ValueError("Color bounds must define a finite increasing range")
         color_bounds = (lo, hi)
-        cbar_label = (
-            r"$-\log_{10}$(P-value)" if sig_label == "P-value" else r"$-\log_{10}(\mathrm{FDR})$"
-        )
+        cbar_label = _LABEL_NEGLOG10 + (" P-value" if sig_label == "P-value" else " FDR")
     norm, color_map = Normalize(*color_bounds), plt.get_cmap(resolved_cmap)
     pos = nodes[["x", "y"]].to_numpy(dtype=float, copy=True)
     sizes = pd.to_numeric(nodes.gene_set_size, errors="coerce").to_numpy(dtype=float)
@@ -979,7 +998,7 @@ def compare_enrichment_map(
         }
         nodes["radius"] = radii
     sector_rows = []
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         created = node_style == "facet" or ax is None
         if node_style == "facet":
             if ax is not None:
@@ -1202,7 +1221,7 @@ def compare_enrichment_map(
                                         float(coords[:, 1].max())
                                         + float(group.radius.max()) * 1.35,
                                     ),
-                                    fontsize=max(fontsize - 1.7, 6.8),
+                                    fontsize=_sub_fs(fontsize, 1.7),
                                     ha="center",
                                     va="bottom",
                                     color="#374151",
@@ -1233,7 +1252,7 @@ def compare_enrichment_map(
                                     label_str,
                                     xy=(float(center[0]), float(center[1])),
                                     xytext=(float(init_xy[0]), float(init_xy[1])),
-                                    fontsize=max(fontsize - 1.4, 7.0),
+                                    fontsize=_sub_fs(fontsize, 1.4),
                                     ha="center",
                                     va="center",
                                     color="#111827",
@@ -1261,7 +1280,7 @@ def compare_enrichment_map(
                                 float(center[0]),
                                 float(coords[:, 1].max()) + pad * 0.85,
                                 label_str,
-                                fontsize=max(fontsize - 1, 7)
+                                fontsize=_sub_fs(fontsize, 1)
                                 if node_style == "facet"
                                 else fontsize,
                                 ha="center",
@@ -1431,12 +1450,16 @@ def compare_enrichment_map(
             if label_top_n is not None:
                 label_nodes = label_nodes.head(label_top_n)
             wrap_width = 18 if node_style == "facet" else 24
-            label_fs = max(fontsize - 1.5, 6.5) if node_style == "facet" else fontsize
+            label_fs = _sub_fs(fontsize, 1.5) if node_style == "facet" else fontsize
             texts = [
                 axis.text(
                     row.x,
                     row.y + row.radius * 1.35,
-                    textwrap.fill(str(row.term_name), width=wrap_width, break_long_words=False),
+                    _wrap_term(
+                        _strip_term_id(row.term_name) or str(row.term_name),
+                        width=wrap_width,
+                        max_lines=3,
+                    ),
                     fontsize=label_fs,
                     ha="center",
                     va="bottom",
@@ -1499,6 +1522,10 @@ def compare_enrichment_map(
                 avoid_points[:, 1],
                 axis,
                 label_repel=label_repel,
+                # Automatic label choice: drop what cannot fit; an explicit
+                # label_top_n is honored in full.
+                marker_areas=(_radius_to_area(fig, axis, label_nodes["radius"]) if texts else None),
+                drop_overlaps=label_top_n is None,
             )
             if module_annotations and label_repel:
                 _deconflict_module_labels(fig, axis, module_annotations)
@@ -1514,7 +1541,7 @@ def compare_enrichment_map(
             )
             axis.set_title(
                 str(order[panel]) if node_style == "facet" else (title or default_map_title),
-                fontsize=fontsize + 3,
+                fontsize=fontsize + 1,
             )
         legend = (
             [plt.Rectangle((0, 0), 1, 1, fc="#DDDDDD", label="Not significant")]
@@ -1558,6 +1585,7 @@ def compare_enrichment_map(
                 bbox_to_anchor=(0.06, 0.045),
                 fontsize=fontsize - 1,
                 frameon=False,
+                handletextpad=0.9,
                 ncol=min(3, max(1, len(legend))),
             )
             if len(order) >= 2:
@@ -1733,7 +1761,12 @@ def enrich_sankey_plot(
     Returns (Figure, Axes), or (Figure, Axes, data) with ``return_data=True``.
     """
     figsize, dpi, fontsize, _ = _resolve_display_params(
-        context, figsize=figsize, dpi=dpi, fontsize=fontsize, label_fontsize=None
+        context,
+        figsize=figsize,
+        dpi=dpi,
+        fontsize=fontsize,
+        label_fontsize=None,
+        default_figsize=(10, 6),
     )
     if mode not in {"status", "pathway"} or module_table is not None:
         raise NotImplementedError(
@@ -1917,7 +1950,7 @@ def enrich_sankey_plot(
     cursor = origins.copy()
     segments, cohort_rows = [], []
     max_y = max((row[-1] for row in node_rows), default=1.0)
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         created = ax is None
         fig, ax = plt.subplots(figsize=figsize, dpi=dpi) if created else (ax.figure, ax)
         placed_ribbon_labels = defaultdict(list)
@@ -2067,7 +2100,7 @@ def enrich_sankey_plot(
                             lx,
                             ly,
                             ribbon_label,
-                            fontsize=max(fontsize - 2, 7),
+                            fontsize=_sub_fs(fontsize, 2),
                             ha="center",
                             va="center",
                             color="#1F2328",
@@ -2104,7 +2137,7 @@ def enrich_sankey_plot(
                     p_label,
                     ha="right",
                     va="center",
-                    fontsize=max(fontsize - 1.5, 7),
+                    fontsize=_sub_fs(fontsize, 1.5),
                     color="#1F2328",
                     zorder=4,
                 )
@@ -2157,7 +2190,7 @@ def enrich_sankey_plot(
                 label,
                 ha=ha,
                 va="center",
-                fontsize=max(fontsize - 2, 7)
+                fontsize=_sub_fs(fontsize, 2)
                 if (mode == "pathway" and pill is not None)
                 else fontsize - 1,
                 color="#1F2328",
@@ -2182,7 +2215,7 @@ def enrich_sankey_plot(
             "changed": "Dynamic pathway enrichment transitions",
             "all": "Pathway enrichment status transitions",
         }[direction_norm]
-        ax.set_title(title or default_title, pad=28, fontsize=fontsize + 3)
+        ax.set_title(title or default_title, pad=28, fontsize=fontsize + 1)
         unique_patterns = {row[2]: row[5] for row in cohort_rows}
         handles = [
             plt.Rectangle(

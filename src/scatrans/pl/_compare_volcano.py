@@ -22,11 +22,15 @@ from ._sets import _GENE_ALIASES, _LOGFC_ALIASES, _PADJ_ALIASES, _PVAL_ALIASES, 
 from ._style import (
     _DEFAULT_DPI,
     _DEFAULT_FONTSIZE,
+    _LABEL_LOG2FC,
+    _LABEL_NEGLOG10,
     _label_path_effects,
+    _marker_scale,
     _maybe_repel_labels,
     _rasterize_kwargs,
     _resolve_display_params,
     _style_context_if,
+    _sub_fs,
     setup_ax,
 )
 from ._utils import _safe_neg_log10, _save_and_maybe_show
@@ -440,9 +444,9 @@ def compare_volcano_plot(
     )
     limit = bound * 1.35
     created = ax is None
-    with _style_context_if(use_style):
+    with _style_context_if(use_style, context):
         if created:
-            fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
+            fig, ax = plt.subplots(figsize=figsize, dpi=dpi, constrained_layout=True)
         else:
             fig = ax.figure
         ax.set_xlim(-0.6, max(len(order) - 0.4, 0.6))
@@ -478,7 +482,7 @@ def compare_volcano_plot(
                     ax.scatter(
                         part.x,
                         part.y,
-                        s=s if marker == "o" else s * 1.5,
+                        s=(s if marker == "o" else s * 1.5) * _marker_scale(fontsize),
                         color=colors[status],
                         marker=marker,
                         alpha=alpha if status != "Not significant" else alpha * 0.55,
@@ -506,14 +510,14 @@ def compare_volcano_plot(
                     group,
                     ha="center",
                     va="center",
-                    fontsize=fontsize - 1,
+                    fontsize=_sub_fs(fontsize, 1),
                     color=INK,
                     zorder=5,
                     path_effects=_label_path_effects(linewidth=1.5),
                 )
             ax.set_xticks([])
         else:
-            ax.set_xticks(range(len(order)), order, fontsize=fontsize - 1)
+            ax.set_xticks(range(len(order)), order, fontsize=_sub_fs(fontsize, 1))
             ax.set_xlabel("Comparison", fontsize=fontsize)
         if show_counts or show_percentages:
             for i, group in enumerate(order):
@@ -538,7 +542,7 @@ def compare_volcano_plot(
                     color=up_color,
                     ha="center",
                     va="center",
-                    fontsize=fontsize - 1,
+                    fontsize=_sub_fs(fontsize, 1),
                 )
                 ax.text(
                     i,
@@ -547,7 +551,7 @@ def compare_volcano_plot(
                     color=down_color,
                     ha="center",
                     va="center",
-                    fontsize=fontsize - 1,
+                    fontsize=_sub_fs(fontsize, 1),
                 )
         texts = [
             ax.text(
@@ -564,9 +568,6 @@ def compare_volcano_plot(
             )
             for row in labels.itertuples()
         ]
-        _maybe_repel_labels(
-            texts, points.x.to_numpy(), points.y.to_numpy(), ax, label_repel=label_repel
-        )
         if not len(points):
             message = (
                 "No genes to display at the selected thresholds"
@@ -575,19 +576,19 @@ def compare_volcano_plot(
             )
             ax.text(0.5, 0.75, message, transform=ax.transAxes, ha="center", fontsize=fontsize)
         ax.set_ylabel(
-            r"$\log_2$ fold change"
+            _LABEL_LOG2FC
             if y == "logFC"
             else (
-                r"sign(logFC) $\times\ -\log_{10}$(P-value)"
+                "sign(logFC) × " + _LABEL_NEGLOG10 + "(P-value)"
                 if resolved_p_type == "nominal"
-                else r"sign(logFC) $\times\ -\log_{10}$(adjusted P)"
+                else "sign(logFC) × " + _LABEL_NEGLOG10 + "(adjusted P)"
             ),
             fontsize=fontsize,
         )
         ax.set_title(
             title if title is not None else "Differential expression across comparisons",
-            fontsize=fontsize + 1,
-            pad=30,
+            fontsize=fontsize + 0.5,
+            pad=6 + 2.2 * fontsize,
         )
         handles = [
             Line2D(
@@ -614,9 +615,9 @@ def compare_volcano_plot(
             bbox_to_anchor=(0.5, 1.005),
             ncol=len(handles),
             frameon=False,
-            fontsize=fontsize - 1,
+            fontsize=_sub_fs(fontsize, 1),
         )
-        setup_ax(ax, labelsize=fontsize, ticksize=fontsize - 1)
+        setup_ax(ax, labelsize=fontsize, ticksize=_sub_fs(fontsize, 1))
         if group_label_position == "center":
             ax.spines["bottom"].set_visible(False)
         if meta.get("design", {}).get("replicate_type") == "pseudo":
@@ -628,8 +629,10 @@ def compare_volcano_plot(
                 ha="center",
                 fontsize=fontsize - 2,
             )
-        if created:
-            fig.tight_layout()
+        # Last: labels are placed for the final axes size, clear of counts and names.
+        _maybe_repel_labels(
+            texts, points.x.to_numpy(), points.y.to_numpy(), ax, label_repel=label_repel
+        )
         _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=created)
     meta.update(
         group_order=tuple(order),

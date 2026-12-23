@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import textwrap
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -16,7 +18,13 @@ from .._utils import (
     UNSPLICED_EXCESS_RESIDUAL_COL,
     _resolve_results_column,
 )
-from ._style import _DEFAULT_DPI, _DEFAULT_SAVE_DPI, savefig
+from ._style import (
+    _DEFAULT_DPI,
+    _DEFAULT_SAVE_DPI,
+    _LABEL_NEGLOG10_PADJ,
+    _finalize_figure,
+    savefig,
+)
 
 logger = logging.getLogger("scatrans.pl")
 
@@ -38,7 +46,7 @@ _PVALUE_COLOR_ALIASES = {
     "q.val",
 }
 
-_CBAR_NEGLOG10_PADJ = r"$-\log_{10}(\mathrm{adj.}\ P)$"
+_CBAR_NEGLOG10_PADJ = _LABEL_NEGLOG10_PADJ
 
 
 def _as_text_series(s: pd.Series) -> pd.Series:
@@ -162,6 +170,24 @@ def _clean_go_term(label: str, *, strip_go_id: bool = True, max_len: int = 58) -
     return text
 
 
+_TERM_ID_RE = re.compile(r"\s*\((?:GO:\d+|KEGG[^)]*|WP\d+|R-[A-Z]{3}-[\d.]+|[a-z]{2,4}\d{5})\)\s*$")
+
+
+def _strip_term_id(label) -> str:
+    """Drop a trailing database accession such as ``(GO:0006955)``."""
+    return _TERM_ID_RE.sub("", str(label)).strip()
+
+
+def _wrap_term(label, width: int = 34, max_lines: int = 2) -> str:
+    """Wrap a term name over at most ``max_lines`` lines, ellipsis only as a last resort."""
+    lines = textwrap.wrap(str(label), width=width, break_long_words=True)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last = lines[-1]
+        lines[-1] = (last if len(last) < width else last[: width - 1].rstrip()) + "…"
+    return "\n".join(lines)
+
+
 def _save_and_maybe_show(fig, save_path=None, dpi=None, show=True, created=True, transparent=None):
     """Internal: centralized save + conditional show to keep behavior identical across plotters.
 
@@ -171,6 +197,7 @@ def _save_and_maybe_show(fig, save_path=None, dpi=None, show=True, created=True,
     (see :func:`savefig`). ``transparent=None`` uses the format-aware default
     in :func:`savefig` (opaque white PNGs, transparent PDF/SVG).
     """
+    _finalize_figure(fig, created=created)
     if save_path:
         fig_dpi = int(dpi) if dpi is not None else _DEFAULT_DPI
         save_dpi = max(fig_dpi, _DEFAULT_SAVE_DPI)
