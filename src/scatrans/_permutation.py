@@ -469,6 +469,7 @@ def run_permutation_test(
     paired_replicates: bool = False,
     valid_expr: np.ndarray | None = None,
     min_counts_per_gene: int = 10,
+    n_distinct: float | None = None,
 ) -> tuple:
     """Run parallel permutation and return score/residual p-values and FDR arrays.
 
@@ -569,7 +570,14 @@ def run_permutation_test(
         ~np.isfinite(perm_scores_matrix) | (perm_scores_matrix >= real_score_row),
         axis=0,
     )
-    active_score_pval = (1.0 + exceed_count) / (n_success + 1.0)
+    # ``n_distinct`` is the number of non-identity label assignments that exist. Drawing
+    # more shuffles than that only repeats them; (1 + b) / (n + 1) would then fall below
+    # the exact minimum (3 vs 3 samples: 1/20), so rescale to the exact test's size.
+    n_eff = float(n_success)
+    if n_distinct is not None and np.isfinite(n_distinct) and 0 < n_distinct < n_success:
+        n_eff = float(n_distinct)
+    rescale = n_eff / float(n_success)
+    active_score_pval = (1.0 + exceed_count * rescale) / (n_eff + 1.0)
 
     # One-sided test for positive unspliced excess (matches active-gene direction filter).
     real_res_row = np.asarray(real_residual, dtype=float).reshape(1, -1)
@@ -577,7 +585,7 @@ def run_permutation_test(
         ~np.isfinite(perm_residual_matrix) | (perm_residual_matrix >= real_res_row),
         axis=0,
     )
-    unspliced_excess_pval = (1.0 + exceed_res) / (n_success + 1.0)
+    unspliced_excess_pval = (1.0 + exceed_res * rescale) / (n_eff + 1.0)
 
     active_score_pval[~np.isfinite(real_score_row.ravel())] = 1.0
     unspliced_excess_pval[~np.isfinite(real_res_row.ravel())] = 1.0
@@ -600,7 +608,7 @@ def run_permutation_test(
     # - For very small permutation spaces (n_perm < 100, common in pseudobulk with few samples),
     #   we mark use_fdr=False and provide reason so callers can avoid using FDR for significance
     #   (p-values become coarse; BH adjustment less reliable). This eliminates vestigial logic in tl.py.
-    use_fdr = n_success >= 100
+    use_fdr = n_eff >= 100
     disabled_reason = None if use_fdr else "small_permutation_space"
 
     return (

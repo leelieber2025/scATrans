@@ -18,6 +18,7 @@ from .._utils import (
     _align_snapshot_bundle,
     _apply_de_preprocess,
     _as_contrast_categorical,
+    _as_var_dataframe,
     _attach_gene_results,
     _clear_log_preprocess_metadata,
     _get_raw_snapshot,
@@ -25,6 +26,7 @@ from .._utils import (
     _merge_scatrans_uns,
     _pseudobulk_with_layers,
     _record_scatrans_history,
+    _require_matrix,
     _resolve_aligned_raw_counts,
     _subset_obs_mask,
     _validate_group_contrast,
@@ -726,6 +728,14 @@ def differential_expression(
     if use_pseudobulk and sample_col is None:
         raise ValueError("sample_col must be provided when use_pseudobulk=True")
 
+    if use_pseudobulk and paired_replicates:
+        logger.warning(
+            "paired_replicates=True has no effect with use_pseudobulk=True: the DESeq2 design "
+            "is ~condition, so samples are treated as unpaired. Use use_mixed_model=True "
+            "(>= 4 samples per group), or run a ~donor + condition design externally and "
+            "pass the table as de=."
+        )
+
     # Memento-specific guard (same as in active_score)
     if use_memento_de and use_pseudobulk:
         raise ValueError(
@@ -971,13 +981,13 @@ def differential_expression(
     else:
         # Mean of the matrix DE actually used (PB sample sums when aggregated).
         try:
-            means = np.asarray(adata_de.X.mean(axis=0)).ravel()
+            means = np.asarray(_require_matrix(adata_de.X).mean(axis=0)).ravel()
             adata.var["baseMean"] = pd.Series(means, index=adata_de.var_names)
             cols.append("baseMean")
         except Exception:
             pass
 
-    results = adata.var[cols].copy()
+    results: pd.DataFrame = _as_var_dataframe(adata)[cols].copy()
     results = results.sort_values("p_adj", ascending=True)
     # Preserve backend diagnostics attrs (pandas often drops them on reindex/copy)
     if hasattr(de_df, "attrs") and de_df.attrs:

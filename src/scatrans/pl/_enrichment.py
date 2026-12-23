@@ -51,6 +51,7 @@ from ._utils import (
     _as_text_series,
     _empty_placeholder_fig,
     _enrichment_color_values,
+    _floor_permutation_p,
     _is_pvalue_color_column,
     _parse_gene_ratio,
     _safe_neg_log10,
@@ -154,6 +155,7 @@ def enrich_dotplot(
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=_created_fig)
             return fig, ax
 
+        enrich_df = _floor_permutation_p(enrich_df)
         # --- Multi-cluster detection (compareCluster style) ---
         if cluster_col is None:
             for cand in ("Cluster", "cluster", "Group", "group"):
@@ -913,7 +915,7 @@ def compare_dotplot(
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
             return fig, ax0
 
-        df = enrich_df.copy()
+        df = _floor_permutation_p(enrich_df.copy())
 
         # -- resolve columns -------------------------------------------------
         if cluster_col is None:
@@ -1635,7 +1637,7 @@ def enrich_barplot(
             _save_and_maybe_show(fig, save_path=save_path, dpi=dpi, show=show, created=True)
             return fig, ax0
 
-        df = enrich_df.copy()
+        df = _floor_permutation_p(enrich_df.copy())
         # Term labels. Prefer Description per row, but only where it carries real
         # text. Bundled GO/KEGG libraries ship Description as an empty string OR as
         # NaN (the readable name and ID both live in Term). A bare ``.ne("")`` guard
@@ -1990,7 +1992,7 @@ def enrich_network_plot(
         if sim_norm not in ("jaccard", "overlap"):
             raise ValueError(f"similarity must be 'jaccard' or 'overlap'; got {similarity!r}")
 
-        df = enrich_df.copy()
+        df = _floor_permutation_p(enrich_df.copy())
 
         # Term label: prefer Description, coalesce to Term (bundled GO/KEGG
         # ship Description as "" — same convention as enrich_barplot).

@@ -849,7 +849,7 @@ def _load_snapshot_full(snap: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
             )
         snap_ad = ad.read_h5ad(path)
         X = snap_ad.X
-        layers = {name: snap_ad.layers[name] for name in snap_ad.layers}
+        layers = {str(name): snap_ad.layers[name] for name in snap_ad.layers}
     else:
         X = snap["X"]
         layers = dict(snap.get("layers") or {})

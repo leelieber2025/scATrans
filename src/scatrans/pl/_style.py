@@ -72,6 +72,8 @@ _VECTOR_FRIENDLY: bool = True
 
 # True once the user (or an active style_context) applied a scatrans style.
 _STYLE_ACTIVE: bool = False
+# True while a plotter runs with the default Arial-first font context.
+_FONT_CONTEXT_ACTIVE: bool = False
 # True while a plotter runs with a journal ``context=``.
 _JOURNAL_ACTIVE: bool = False
 
@@ -441,11 +443,14 @@ def _style_context_if(use_style: bool, context: str | None = None):
     """Style scope for one plotter call.
 
     A journal ``context`` implies the package typography (Arial/Helvetica stack,
-    0.5 pt lines): text sizes alone do not make a figure submission-ready. A style
-    the user already set globally wins and is left alone.
+    0.5 pt lines): text sizes alone do not make a figure submission-ready. Even
+    without ``use_style=True``, figures default to the Arial-first sans-serif
+    stack (unless the caller already customized ``font.family`` or
+    ``font.sans-serif``) without mutating global ``rcParams``.
     """
-    global _JOURNAL_ACTIVE
+    global _JOURNAL_ACTIVE, _FONT_CONTEXT_ACTIVE
     journal = _is_journal_context(context)
+    font_scope_used = False
     if journal and (use_style or not _STYLE_ACTIVE):
         fs = float(_CONTEXT_PRESETS[_normalize_plot_context(context)]["fontsize"])  # type: ignore[index,arg-type]
         scope: Any = style_context(
@@ -455,15 +460,32 @@ def _style_context_if(use_style: bool, context: str | None = None):
             ticksize=_sub_fs(fs, 1.0),
             legendsize=_sub_fs(fs, 1.0),
         )
+    elif use_style:
+        scope = style_context()
+    elif (
+        not _STYLE_ACTIVE
+        and list(mpl.rcParams["font.family"]) in (["sans-serif"], ["sans"])
+        and list(mpl.rcParams["font.sans-serif"])[:1] == ["DejaVu Sans"]
+    ):
+        scope = mpl.rc_context(
+            {
+                "font.family": "sans-serif",
+                "font.sans-serif": list(_SANS_FONTS),
+            }
+        )
+        font_scope_used = True
     else:
-        scope = style_context() if use_style else nullcontext()
-    previous = _JOURNAL_ACTIVE
-    _JOURNAL_ACTIVE = journal or previous
+        scope = nullcontext()
+    previous_journal = _JOURNAL_ACTIVE
+    previous_font = _FONT_CONTEXT_ACTIVE
+    _JOURNAL_ACTIVE = journal or previous_journal
+    _FONT_CONTEXT_ACTIVE = font_scope_used or previous_font
     try:
         with scope:
             yield
     finally:
-        _JOURNAL_ACTIVE = previous
+        _JOURNAL_ACTIVE = previous_journal
+        _FONT_CONTEXT_ACTIVE = previous_font
 
 
 def _finalize_figure(fig, created: bool = True) -> None:
@@ -486,9 +508,10 @@ def _pin_fonts(fig) -> None:
 
     Matplotlib resolves the generic ``sans-serif`` family at *draw* time, so a
     figure styled inside a context and saved later silently fell back to the
-    caller's rcParams (DejaVu Sans). Only runs while a scatrans style is active.
+    caller's rcParams (DejaVu Sans). Runs while a scatrans style or default
+    Arial-first font scope is active.
     """
-    if not _STYLE_ACTIVE or not hasattr(fig, "findobj"):
+    if not (_STYLE_ACTIVE or _FONT_CONTEXT_ACTIVE) or not hasattr(fig, "findobj"):
         return
     family = _installed_sans_fonts()
     if not family or list(mpl.rcParams["font.family"]) not in (["sans-serif"], ["sans"]):

@@ -569,7 +569,9 @@ def compare_enrichment(
         combined["neg_log10_padj"] = -np.log10(
             combined["p.adjust"].astype(float).clip(lower=1e-300)
         )
-        combined = combined.sort_values("p.adjust").reset_index(drop=True)
+        combined = combined.sort_values(["p.adjust", "pvalue"], kind="stable").reset_index(
+            drop=True
+        )
         multiple_testing_scope = "all_clusters"
         if verbose:
             _log_info(

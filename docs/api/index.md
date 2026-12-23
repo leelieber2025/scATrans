@@ -25,7 +25,7 @@ layers. Scope and deprecated composite discovery ranking: {doc}`../faq`.
 | `mechanism_preset` | `None` | Forwarded to {func}`~scatrans.annotate_mechanism_class` (e.g. `"high_precision"`). |
 | `flag_induction_confound` | `True` | Forwarded; high-induction stabilization calls get `induction_confounded` + lower confidence. |
 | `gamma_method` | `None` | Forwarded to `active_score`: `"empirical_bayes"` on cell-level, `"heuristic_shrink"` on pseudobulk (or explicit `"raw"`, `"robust_median"`). |
-| `uncertainty_z_threshold` | `1.96` | Forwarded to {func}`~scatrans.annotate_mechanism_class`: demotes hard labels with `|residual|/SE < threshold` (or `NaN` SE) to `ambiguous` and discounts confidence. |
+| `uncertainty_z_threshold` | `1.96` | Forwarded to {func}`~scatrans.annotate_mechanism_class`: demotes hard labels unless `residual/SE`, signed by the label's direction, reaches the threshold (or if SE is `NaN`) to `ambiguous` and discounts confidence. |
 | `suppress_hard_labels_when_unreliable` | `True` | At low regime reliability, hard gene classes → `ambiguous`. |
 
 **Program absolute placement** (separate call; not a partition kwarg;

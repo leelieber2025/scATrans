@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed (statistics; some results will change)
+
+- `annotate_mechanism_class` and program tables: the robust center and scale use expressed genes only. Residuals of genes failing the expression filter are near zero, so support scores and labels depended on how many such genes the matrix carried. Those genes are now labelled `unknown`.
+- Uncertainty gate: the residual must be significant in the direction of the label. A significantly negative residual could confirm `transcription-driven`.
+- GSEA tables: a permutation FDR of 0 gave `neg_log10_padj` = 300; it is now capped at `-log10(1/nperm)`, also in the plots. `TermSize` counts the members present in the ranking, not the whole gene set.
+- Permutation tests: with `auto_adjust_n_perm=False` and few samples, repeated shuffles gave P values below the exact test's minimum (3 vs 3: 0.05).
+- ORA and `compare_enrichment`: ties in adjusted P are ordered by raw P; the order, and hence `top_n`, was arbitrary.
+- PyDESeq2: `groupby` columns containing spaces or symbols no longer raise `FormulaSyntaxError`.
+- `paired_replicates=True` with pseudobulk was ignored silently; it now warns that samples are treated as unpaired.
+
 ### Fixed
 
 - `pl.volcano_plot`: genes whose residual (or `color_by`) is missing were drawn fully transparent; they are now gray with a legend count. Strongly negative residuals are no longer drawn underneath weaker points.

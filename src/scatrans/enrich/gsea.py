@@ -645,17 +645,21 @@ def run_gsea(
 
     # Add neg_log10_padj for compatibility with filters/plots
     if "p.adjust" in res_df.columns:
+        # A permutation FDR of 0 only means "below 1/nperm". Clipping at 1e-300 turned
+        # it into a reported -log10 of 300.
         res_df["neg_log10_padj"] = -np.log10(
-            pd.to_numeric(res_df["p.adjust"], errors="coerce").clip(lower=1e-300)
+            pd.to_numeric(res_df["p.adjust"], errors="coerce").clip(lower=1.0 / max(int(nperm), 1))
         )
     if "pvalue" in res_df.columns and "neg_log10_padj" not in res_df.columns:
         res_df["neg_log10_pval"] = -np.log10(
-            pd.to_numeric(res_df["pvalue"], errors="coerce").clip(lower=1e-300)
+            pd.to_numeric(res_df["pvalue"], errors="coerce").clip(lower=1.0 / max(int(nperm), 1))
         )
 
-    # Add TermSize if possible (from original gene sets)
+    # TermSize = members present in the ranked list, i.e. the set GSEA actually tested
+    # (matches min_size/max_size, the Tag % denominator and run_enrichment).
     if "TermSize" not in res_df.columns:
-        term_sizes = {t: len(gs) for t, gs in term_to_genes.items()}
+        ranked_ids = set(ranked.index)
+        term_sizes = {t: len(ranked_ids.intersection(gs)) for t, gs in term_to_genes.items()}
         res_df["TermSize"] = res_df["Term"].map(term_sizes).fillna(0).astype(int)
 
     # Sort by |NES| descending (strongest effects first, regardless of sign) if present.

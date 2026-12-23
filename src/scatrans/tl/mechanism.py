@@ -130,12 +130,31 @@ def _pick_residual_col(df: pd.DataFrame, residual_col: str | None) -> str:
     )
 
 
-def _robust_z(x: np.ndarray) -> np.ndarray:
-    """Median/MAD standardization (robust to the heavy residual tails)."""
-    med = np.nanmedian(x)
-    mad = np.nanmedian(np.abs(x - med))
-    scale = 1.4826 * mad if mad > 0 else (np.nanstd(x) + 1e-9)
-    return (x - med) / scale
+def _robust_z(x: np.ndarray, reference: np.ndarray | None = None) -> np.ndarray:
+    """Median/MAD standardization (robust to the heavy residual tails).
+
+    ``reference`` marks the genes with an actual residual. Genes below the count
+    threshold carry a placeholder residual of 0; including them pulls the MAD toward
+    zero, so every other gene's support grew with the number of unexpressed genes in
+    the matrix. They are excluded from the scale and get no support value (NaN).
+    """
+    x = np.asarray(x, dtype=float)
+    use = np.ones(len(x), dtype=bool) if reference is None else np.asarray(reference, dtype=bool)
+    ref = x[use & np.isfinite(x)]
+    if ref.size == 0:
+        return np.full(len(x), np.nan)
+    med = np.median(ref)
+    mad = np.median(np.abs(ref - med))
+    scale = 1.4826 * mad if mad > 0 else (np.std(ref) + 1e-9)
+    return np.where(use, (x - med) / scale, np.nan)
+
+
+def _expressed_mask(df: pd.DataFrame) -> np.ndarray | None:
+    """Genes that passed the count threshold, or None when the table does not say."""
+    if "valid_expr" not in df.columns:
+        return None
+    mask = df["valid_expr"].map(lambda v: bool(v) if pd.notna(v) else False).to_numpy(bool)
+    return mask if mask.any() else None
 
 
 def annotate_mechanism_class(
@@ -168,7 +187,8 @@ def annotate_mechanism_class(
     - ``stabilization-driven``   : support <= -``class_threshold``
     - ``ambiguous``              : in between
     - ``unclassified_down``      : logFC < 0 (validated contrast is up-regulation)
-    - ``unknown``                : residual missing
+    - ``unknown``                : residual missing, or gene below the count threshold
+      (``valid_expr=False``)
 
     Per-gene labels are exploratory. The ``"high_precision"`` preset raises the
     class threshold and lowers the transcription-driven false-positive rate.
@@ -273,7 +293,8 @@ def annotate_mechanism_class(
     rc = _pick_residual_col(results, residual_col)
     df = results if inplace else results.copy()
     resid = pd.to_numeric(df[rc], errors="coerce").to_numpy(float)
-    support = _robust_z(resid)
+    expressed = _expressed_mask(df)
+    support = _robust_z(resid, expressed)
     df[SUPPORT_COL] = support
 
     # Missing/NaN logFC is neither up nor down (stays "unknown"); only a finite
@@ -296,8 +317,8 @@ def annotate_mechanism_class(
 
     # Uncertainty gate: relative MAD standardization always produces O(1) z-scores even
     # when U/S did not change (pure sampling noise). When per-gene residual SE is available
-    # (in raw residual units), require |raw_residual| / SE >= uncertainty_z_threshold before
-    # assigning a hard label. Genes with NaN/non-positive SE are demoted to ambiguous rather
+    # (in raw residual units), require raw_residual / SE, signed by the label's direction,
+    # >= uncertainty_z_threshold before assigning a hard label. Genes with NaN/non-positive SE are demoted to ambiguous rather
     # than bypassing the gate. When residual_col is abundance-normalized (abnorm), use the
     # matched raw residual column for the numerator so units agree; otherwise skip with a
     # warning if no unit-matched residual column exists.
@@ -334,7 +355,10 @@ def annotate_mechanism_class(
             se = pd.to_numeric(df[se_col], errors="coerce").to_numpy(float)
             se_valid = np.isfinite(se) & (se > 0) & np.isfinite(raw_resid_for_se)
             z_unc = np.full(len(df), np.nan, dtype=float)
-            z_unc[se_valid] = np.abs(raw_resid_for_se[se_valid]) / se[se_valid]
+            # Signed by the label's direction. The null stays residual = 0 (no change in
+            # U relative to S), but |residual| alone let a significantly negative residual
+            # confirm a "transcription-driven" call when the genome-wide median is below it.
+            z_unc[se_valid] = np.sign(support[se_valid]) * raw_resid_for_se[se_valid] / se[se_valid]
             hard_mask = (label == "transcription-driven") | (label == "stabilization-driven")
             demote = hard_mask & (~se_valid | (z_unc < uncertainty_z_threshold))
             n_demoted_by_uncertainty = int(demote.sum())
@@ -569,7 +593,9 @@ def program_mechanism(
         support = pd.to_numeric(df[SUPPORT_COL], errors="coerce").to_numpy(float)
     else:
         rc = _pick_residual_col(df, residual_col)
-        support = _robust_z(pd.to_numeric(df[rc], errors="coerce").to_numpy(float))
+        support = _robust_z(
+            pd.to_numeric(df[rc], errors="coerce").to_numpy(float), _expressed_mask(df)
+        )
 
     s = pd.Series(support, index=df.index)
     if restrict_index is not None:
@@ -752,7 +778,10 @@ def program_mechanism_induction_matched(
     else:
         rc = _pick_residual_col(results, residual_col)
         support = pd.Series(
-            _robust_z(pd.to_numeric(results[rc], errors="coerce").to_numpy(float)),
+            _robust_z(
+                pd.to_numeric(results[rc], errors="coerce").to_numpy(float),
+                _expressed_mask(results),
+            ),
             index=results.index,
         )
 

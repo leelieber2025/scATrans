@@ -334,6 +334,13 @@ def active_score(
             "use_mixed_model=True and use_memento_de=True are incompatible. "
             "Choose one cell-level DE backend."
         )
+    if use_pseudobulk and paired_replicates:
+        logger.warning(
+            "paired_replicates=True has no effect with use_pseudobulk=True: the DESeq2 design "
+            "is ~condition, so samples are treated as unpaired. Use use_mixed_model=True "
+            "(>= 4 samples per group), or run a ~donor + condition design externally and "
+            "pass the table as de=."
+        )
     if use_memento_de and use_pseudobulk:
         raise ValueError(
             "use_memento_de=True is not supported with use_pseudobulk=True "
@@ -1282,7 +1289,6 @@ def active_score(
         if (
             use_mixed_model
             and perm_mixed_model
-            and auto_adjust_n_perm
             and sample_col is not None
             and sample_col in adata.obs.columns
             and not paired_replicates
@@ -1316,7 +1322,8 @@ def active_score(
                 _n_cl = _n_t_cl + _n_r_cl
                 if _n_t_cl > 0 and _n_r_cl > 0 and _n_cl <= 30:
                     _max_sample_perm = max(1, int(comb(_n_cl, _n_t_cl) - 1))
-                    if _max_sample_perm < n_perm:
+                    current_max_perm = float(_max_sample_perm)
+                    if _max_sample_perm < n_perm and auto_adjust_n_perm:
                         logger.info(
                             "MixedLM sample-level permutation space is only %d distinct "
                             "assignments (%d clusters: %d target / %d ref); reducing "
@@ -1329,7 +1336,6 @@ def active_score(
                             _max_sample_perm,
                         )
                         n_perm = _max_sample_perm
-                        current_max_perm = float(_max_sample_perm)
             except Exception as e:
                 logger.debug("MixedLM n_perm sample-space cap skipped: %s", e)
 
@@ -1386,6 +1392,7 @@ def active_score(
                 paired_replicates=paired_replicates if perm_mixed_model else False,
                 valid_expr=valid_expr,
                 min_counts_per_gene=pydeseq2_min_counts,
+                n_distinct=current_max_perm,
             )
 
         adata.var["active_score_pval"] = active_score_pval_arr

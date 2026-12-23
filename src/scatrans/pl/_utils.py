@@ -173,6 +173,33 @@ def _clean_go_term(label: str, *, strip_go_id: bool = True, max_len: int = 58) -
 _TERM_ID_RE = re.compile(r"\s*\((?:GO:\d+|KEGG[^)]*|WP\d+|R-[A-Z]{3}-[\d.]+|[a-z]{2,4}\d{5})\)\s*$")
 
 
+def _floor_permutation_p(df: pd.DataFrame) -> pd.DataFrame:
+    """Replace P = 0 in permutation (GSEA) tables by the permutation resolution.
+
+    ``-log10`` of a zero FDR was drawn as 300, which hid every other bar or color.
+    Uses ``attrs["nperm"]`` when available; after a CSV round trip or concat, the
+    smallest nonzero value in the column (at most 0.001) stands in for it.
+    """
+    if "NES" not in df.columns:
+        return df
+    out = df.copy()
+    nperm = getattr(df, "attrs", {}).get("nperm")
+    for col in out.columns:
+        if not _is_pvalue_color_column(col):
+            continue
+        vals = pd.to_numeric(out[col], errors="coerce")
+        zero = vals == 0
+        if not zero.any():
+            continue
+        if nperm:
+            floor = 1.0 / float(nperm)
+        else:
+            positive = vals[vals > 0]
+            floor = min(1e-3, float(positive.min())) if len(positive) else 1e-3
+        out[col] = vals.mask(zero, floor)
+    return out
+
+
 def _strip_term_id(label) -> str:
     """Drop a trailing database accession such as ``(GO:0006955)``."""
     return _TERM_ID_RE.sub("", str(label)).strip()

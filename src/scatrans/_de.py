@@ -165,6 +165,7 @@ def _coerce_pydeseq2_counts_matrix(
 
     Returns ``(matrix, source_name)`` or ``None`` if counts cannot be aligned safely.
     """
+    mat: Any
     if isinstance(counts, str):
         if counts not in ad_temp.layers:
             logger.warning(
@@ -439,8 +440,10 @@ def _run_de_wrapper(
             )
 
         condition = _normalize_label_array(ad_temp.obs[use_groupby])
+        # The obs column name ends up in a formula; spaces, dots or dashes break it.
+        factor = "condition"
         metadata = pd.DataFrame(
-            {use_groupby: pd.Categorical(condition, categories=[reference_group, target_group])},
+            {factor: pd.Categorical(condition, categories=[reference_group, target_group])},
             index=counts_use.index,
         )
 
@@ -451,8 +454,8 @@ def _run_de_wrapper(
                     {
                         "counts": counts_use,
                         "metadata": metadata,
-                        "design_factors": use_groupby,
-                        "ref_level": [use_groupby, reference_group],
+                        "design_factors": factor,
+                        "ref_level": [factor, reference_group],
                         "quiet": True,
                         "n_cpus": n_jobs,
                     },
@@ -464,7 +467,7 @@ def _run_de_wrapper(
                     {
                         "counts": counts_use,
                         "metadata": metadata,
-                        "design": f"~{use_groupby}",
+                        "design": f"~{factor}",
                         "refit_cooks": True,
                         "quiet": True,
                         "n_cpus": n_jobs,
@@ -477,7 +480,7 @@ def _run_de_wrapper(
             stats_kw = _pydeseq2_filter_init_kwargs(
                 DeseqStats,
                 {
-                    "contrast": [use_groupby, target_group, reference_group],
+                    "contrast": [factor, target_group, reference_group],
                     "quiet": True,
                     "n_cpus": n_jobs,
                 },

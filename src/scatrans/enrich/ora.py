@@ -492,7 +492,7 @@ def run_enrichment(
     res_df["neg_log10_padj"] = -np.log10(
         res_df["p.adjust"].astype(float).clip(lower=1e-300)
     )  # p.adjust values below 1e-300 are clipped to avoid -inf in neg_log10_padj
-    res_df = res_df.sort_values("p.adjust").reset_index(drop=True)
+    res_df = res_df.sort_values(["p.adjust", "pvalue"], kind="stable").reset_index(drop=True)
     # Reorder to match declared ORA_COLUMNS for consistency (new columns included)
     col_order = [c for c in ORA_COLUMNS if c in res_df.columns]
     res_df = res_df[col_order + [c for c in res_df.columns if c not in col_order]]
@@ -858,7 +858,9 @@ def run_go(
         combined["neg_log10_padj"] = -np.log10(
             combined["p.adjust"].astype(float).clip(lower=1e-300)
         )
-        combined = combined.sort_values("p.adjust").reset_index(drop=True)
+        combined = combined.sort_values(["p.adjust", "pvalue"], kind="stable").reset_index(
+            drop=True
+        )
         if verbose:
             _log_info(
                 "GO ALL: re-adjusted p.adjust across BP+CC+MF "
