@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from ._data import _load_gene_sets, _resolve_gene_set_name
+from ._go_dag import consensus_go_lca, extract_go_id
 
 STATES = ("Positive", "Negative", "Not significant", "Missing")
 ALL_STATES = ("Positive", "Negative", "Enriched", "Not significant", "Missing")
@@ -269,12 +270,17 @@ def _extract_module_keywords(
     scores = mean_tfidf * (0.5 + 0.5 * doc_freq)
     order = np.argsort(-scores)
     chosen = []
+    chosen_stems: set[str] = set()
     for idx in order:
         if scores[idx] <= 0:
             break
         tok = vocab[int(idx)]
         if tok in _TERM_STOPWORDS:
             continue
+        stem = tok[:5] if len(tok) >= 5 else tok
+        if stem in chosen_stems:
+            continue
+        chosen_stems.add(stem)
         chosen.append(_format_keyword(tok))
         if len(chosen) >= n_keywords:
             break
@@ -491,9 +497,11 @@ class EnrichmentComparison:
         label_by_norm = str(module_label_by).lower().strip()
         if label_by_norm in {"pval", "p_val", "pvalue"}:
             label_by_norm = "fdr"
-        if label_by_norm not in {"strength", "pagerank", "fdr", "nes", "keywords"}:
+        if label_by_norm in {"go_lca", "ancestor"}:
+            label_by_norm = "lca"
+        if label_by_norm not in {"strength", "pagerank", "fdr", "nes", "keywords", "lca"}:
             raise ValueError(
-                "module_label_by must be 'strength', 'pagerank', 'fdr', 'nes', or 'keywords'"
+                "module_label_by must be 'strength', 'pagerank', 'fdr', 'nes', 'keywords', or 'lca'"
             )
         if top_k is not None and (
             isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1
@@ -692,7 +700,19 @@ class EnrichmentComparison:
             module_id = f"M{number}"
             kw_str = _extract_module_keywords(tfidf_mat, tfidf_vocab, members, n_keywords=3)
             rep_name = str(names.loc[keys[representative], "term_name"])
-            default_label = kw_str if (label_by_norm == "keywords" and kw_str) else rep_name
+            mod_go_ids = [
+                gid
+                for i in members
+                if (gid := extract_go_id(keys[i][1], term_names_list[i])) is not None
+            ]
+            lca_res = consensus_go_lca(mod_go_ids) if len(mod_go_ids) >= 2 else None
+            lca_name = lca_res[1] if lca_res is not None else ""
+            if label_by_norm == "lca":
+                default_label = lca_name or kw_str or rep_name
+            elif label_by_norm == "keywords" and kw_str:
+                default_label = kw_str
+            else:
+                default_label = rep_name
             label = (module_names or {}).get(module_id, default_label)
             mod_size = len(members)
             for i in members:
@@ -704,6 +724,7 @@ class EnrichmentComparison:
                         i == representative,
                         strength[i],
                         kw_str,
+                        lca_name,
                         mod_size,
                     )
                 )
@@ -717,6 +738,7 @@ class EnrichmentComparison:
                 "representative",
                 "strength",
                 "keywords",
+                "lca_name",
                 "module_size",
             ],
         )

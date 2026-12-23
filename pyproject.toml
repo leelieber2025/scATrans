@@ -75,6 +75,7 @@ scatrans = [
     "data/*.md",
     "data/*.gmt",
     "data/*.tsv",
+    "data/*.tsv.gz",
     "data/*.txt",
     # You can also put sets in a subfolder if you prefer:
     # "data/gene_sets/*.gmt",

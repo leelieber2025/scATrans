@@ -928,16 +928,27 @@ def compare_enrichment_map(
                         center = coords[0]
                         mod_rad = pad
                     if draw_module_labels and m_rank < max_mod_labels:
+                        lca_raw = (
+                            str(group["lca_name"].iloc[0]).strip()
+                            if "lca_name" in group.columns and pd.notna(group["lca_name"].iloc[0])
+                            else ""
+                        )
                         kw_raw = (
                             str(group["keywords"].iloc[0]).strip()
                             if "keywords" in group.columns and pd.notna(group["keywords"].iloc[0])
                             else ""
                         )
-                        mod_name_txt = (
-                            " · ".join(kw_raw.split(" · ")[:2])
-                            if (level == "module" and kw_raw and not module_names)
-                            else str(group.module_name.iloc[0])
-                        )
+                        if level == "module" and not module_names:
+                            if module_label_by == "keywords" and kw_raw:
+                                mod_name_txt = " · ".join(kw_raw.split(" · ")[:2])
+                            elif lca_raw and module_label_by in {None, "lca", "go_lca", "ancestor"}:
+                                mod_name_txt = lca_raw
+                            elif kw_raw:
+                                mod_name_txt = " · ".join(kw_raw.split(" · ")[:2])
+                            else:
+                                mod_name_txt = str(group.module_name.iloc[0])
+                        else:
+                            mod_name_txt = str(group.module_name.iloc[0])
                         prefix = f"{module_id}: " if show_module_id else ""
                         n_shown = len(group)
                         n_total = module_total_counts.get(str(module_id), n_shown)

@@ -719,3 +719,27 @@ def test_module_balanced_fdr_nes_selection_and_similarity_layout():
     )
     assert span_wide >= span_default
     plt.close(fig_wide)
+
+
+def test_go_consensus_lca_module_naming():
+    from scatrans.enrich._go_dag import consensus_go_lca
+
+    # Cytokine production child terms should resolve to a cytokine-related GO ancestor
+    lca = consensus_go_lca(
+        [
+            "GO:0032755",  # positive regulation of interleukin-6 production
+            "GO:0032731",  # positive regulation of interleukin-1 beta production
+            "GO:0032760",  # positive regulation of tumor necrosis factor production
+            "GO:0001819",  # positive regulation of cytokine production
+        ]
+    )
+    assert lca is not None
+    go_id, label, cov, depth = lca
+    assert go_id.startswith("GO:")
+    assert "cytokine" in label.lower()
+    assert cov >= 0.70
+    assert depth >= 2
+
+    # Single term or unknown IDs return None gracefully
+    assert consensus_go_lca(["GO:0032755"]) is None
+    assert consensus_go_lca(["mmu04060", "mmu04668"]) is None

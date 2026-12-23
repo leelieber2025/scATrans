@@ -25,6 +25,7 @@ You may redistribute these tables under the project Apache-2.0 license.
 |------|------------|---------|
 | `Hs_GO_Biological_Process_2026.txt` | clusterProfiler GO map via `org.Hs.eg.db` + `GO.db` (Bioconductor) | Bioconductor / GO terms — see below |
 | `Mm_GO_Biological_Process_2026.txt` | clusterProfiler GO map via `org.Mm.eg.db` + `GO.db` (Bioconductor) | Same |
+| `go_dag.tsv.gz` | Compact DAG parent/depth table derived from official `go-basic.obo` | CC BY 4.0 (Gene Ontology Consortium) |
 
 - **Gene Ontology**: [GO citation / reuse policy](https://geneontology.org/docs/go-citation-policy/)
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) for ontology content;
