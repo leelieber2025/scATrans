@@ -167,7 +167,7 @@ _QUALITATIVE_PALETTES: dict[str, list[str]] = {
     ],
     # scATrans domain: down / ns / up (volcano categories)
     "volcano": ["#5189BB", GRAY, RED],
-    "mechanism": ["#3C5488", "#00A087", "#E64B35", "#F39B7F", GRAY],
+    "mechanism": ["#D55E00", "#0072B2", "#AEB4BC", "#8073AC", "#DCE0E5"],
     # High-capacity single-cell palettes (Scanpy vega_20_scanpy & zeileis_28,
     # plus OmicVerse-style 28-color multi-omics categorical palette)
     "scanpy_20": [
@@ -261,11 +261,11 @@ _QUALITATIVE_PALETTES: dict[str, list[str]] = {
 # same label always gets the same color across figures, independent of which
 # subset of labels is present or what order they appear in the data.
 MECHANISM_CLASS_COLORS: dict[str, str] = {
-    "transcription-driven": "#3C5488",
-    "stabilization-driven": "#00A087",
-    "ambiguous": "#E64B35",
-    "unclassified_down": "#F39B7F",
-    "unknown": GRAY,
+    "transcription-driven": "#D55E00",  # Okabe-Ito vermilion (positive U/S residual pole)
+    "stabilization-driven": "#0072B2",  # Okabe-Ito blue (negative U/S residual pole)
+    "ambiguous": "#AEB4BC",  # neutral medium-light gray (recedes into background)
+    "unclassified_down": "#8073AC",  # muted purple (CVD-safe, distinct from blue/vermilion)
+    "unknown": "#DCE0E5",  # pale gray (unexpressed / missing)
 }
 
 _CONTINUOUS_CMAP_DATA: dict[str, list[list[float]]] = {
