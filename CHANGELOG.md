@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Fixed (statistics; some results will change)
 
 - `annotate_mechanism_class` and program tables: the robust center and scale use expressed genes only. Residuals of genes failing the expression filter are near zero, so support scores and labels depended on how many such genes the matrix carried. Those genes are now labelled `unknown`.
@@ -15,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - ORA and `compare_enrichment`: ties in adjusted P are ordered by raw P; the order, and hence `top_n`, was arbitrary.
 - PyDESeq2: `groupby` columns containing spaces or symbols no longer raise `FormulaSyntaxError`.
 - `paired_replicates=True` with pseudobulk was ignored silently; it now warns that samples are treated as unpaired.
+- MixedLM DE (`_run_mixedlm_de`): silenced repetitive per-gene `statsmodels` singular random-effects covariance `UserWarning` floods (failed-fit counts remain tracked in metadata).
 
 ### Fixed
 
@@ -36,7 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Journal contexts (`"cns"`, `"cell"`, `"science"`) now draw at final printed size for every plotter: real column widths kept exactly on export, 7 pt text, 0.5 pt axes, Arial/Helvetica stack. `"cns"` was 3.5 x 3.0 in with 8 pt text; `"science"` is now 121 mm wide. `"cell"` used to be an alias of `"cns"`.
 - Labels are placed by a deterministic, layout-aware algorithm instead of adjustText; dropped the unused `adjustText` runtime dependency.
-- `MECHANISM_CLASS_COLORS` and the `"mechanism"` palette now use a colorblind-safe Okabe-Ito scheme (`transcription-driven` vermilion, `stabilization-driven` blue, `ambiguous` neutral gray, `unclassified_down` muted purple, `unknown` pale gray).
+- `MECHANISM_CLASS_COLORS` and the `"mechanism"` palette now use a colorblind-safe scheme based on Okabe-Ito (`transcription-driven` vermilion, `stabilization-driven` blue, `ambiguous` neutral gray, `unclassified_down` wine, `unknown` pale gray).
 - All figures now default to the Arial-first sans-serif font stack (pinned onto artists, without mutating global `rcParams`).
 - Automatic diverging color limits are symmetric around the center.
 - `volcano_plot` uses one compact point size for more than 400 genes and for Up/Down/NS coloring, unless `s`, `point_scale`, `min_size` or `max_size` is set.

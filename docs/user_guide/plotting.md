@@ -95,8 +95,11 @@ scat.pl.volcano_plot(all_results, context="cns", figsize=size, title=None,
 ```
 
 Plotters with wide defaults (enrichment maps, Sankey, two-panel diagnostics) pick
-the nearest real column width themselves. Install Arial or Helvetica (or Liberation
-Sans, which has the same metrics) on the machine that renders the figures.
+the nearest real column width themselves. All `scat.pl.*` figures default to the
+Arial-first sans-serif stack (`Arial` → `Helvetica` → `Liberation Sans` → `Nimbus Sans`,
+pinned onto text artists so saved files do not fall back to DejaVu Sans, without
+mutating global `rcParams`). Install Arial or Helvetica (or Liberation Sans,
+which has identical metrics) on the machine that renders the figures.
 
 Default volcano **`style` remains `"auto"`**, coloring by the nascent excess
 residual (`color_by="unspliced_excess_residual"`, legacy `velocity_residual`
@@ -141,19 +144,21 @@ Major continuous plotters accept `vmin=`, `vmax=`, `vcenter=`, and
 `kw_scatter=` / `kw_bar=` passthroughs (decoupler convention). Continuous
 defaults use `scat_ScienceBlue` / `scat_ScienceRed`
 (high-contrast sequential maps for unipolar metrics such as $-\log_{10}(\mathrm{adj.}\ P)$
-and positive `active_score`) and `scat_BuRd` (diverging map centered at zero via
-`TwoSlopeNorm` for signed metrics such as `unspliced_excess_residual` and `NES`).
+and positive `active_score`) and `scat_BuRd` / `scat_BuGyRd` (diverging maps
+centered at zero via symmetric `TwoSlopeNorm`; `scat_BuGyRd` uses a light-gray
+midpoint so near-zero scatter points stay visible on white).
 The visualization tutorial shows every set as a strip and wires `cmap=` /
 `fills=` / `set_color=` into the plotters:
 {doc}`../tutorials/t_synthetic_visualization`.
 
-`pl.MECHANISM_CLASS_COLORS` is a fixed `{label: hex}` mapping (same hexes as
-the `"mechanism"` qualitative palette) for `mechanism_class` values
-(`transcription-driven` / `stabilization-driven` / `ambiguous` /
-`unclassified_down` / `unknown`). `group_stat_plot` and
-`composition_barplot` apply it automatically whenever the grouping/hue column
-holds those labels, so the same label gets the same color across figures
-regardless of which subset is present or its order in the data.
+`pl.MECHANISM_CLASS_COLORS` is a fixed colorblind-safe Okabe-Ito / Tol `{label: hex}`
+mapping (same hexes as the `"mechanism"` qualitative palette) for
+`mechanism_class` values (`transcription-driven` vermilion `#D55E00`,
+`stabilization-driven` blue `#0072B2`, `ambiguous` neutral gray `#AEB4BC`,
+`unclassified_down` wine `#882255`, `unknown` pale gray `#DCE0E5`).
+`group_stat_plot` and `composition_barplot` apply it automatically whenever the
+grouping/hue column holds those labels, so the same label gets the same color
+across figures regardless of which subset is present or its order in the data.
 
 All `scat.pl.*` functions support `ax=` / `axes=` (for embedding in
 multi-panel figures), `save_path=`, `show=`, `use_style=`, `figsize=`, and

@@ -167,7 +167,7 @@ _QUALITATIVE_PALETTES: dict[str, list[str]] = {
     ],
     # scATrans domain: down / ns / up (volcano categories)
     "volcano": ["#5189BB", GRAY, RED],
-    "mechanism": ["#D55E00", "#0072B2", "#AEB4BC", "#8073AC", "#DCE0E5"],
+    "mechanism": ["#D55E00", "#0072B2", "#AEB4BC", "#882255", "#DCE0E5"],
     # High-capacity single-cell palettes (Scanpy vega_20_scanpy & zeileis_28,
     # plus OmicVerse-style 28-color multi-omics categorical palette)
     "scanpy_20": [
@@ -264,7 +264,7 @@ MECHANISM_CLASS_COLORS: dict[str, str] = {
     "transcription-driven": "#D55E00",  # Okabe-Ito vermilion (positive U/S residual pole)
     "stabilization-driven": "#0072B2",  # Okabe-Ito blue (negative U/S residual pole)
     "ambiguous": "#AEB4BC",  # neutral medium-light gray (recedes into background)
-    "unclassified_down": "#8073AC",  # muted purple (CVD-safe, distinct from blue/vermilion)
+    "unclassified_down": "#882255",  # Tol wine (stays apart from blue/vermilion under CVD)
     "unknown": "#DCE0E5",  # pale gray (unexpressed / missing)
 }
 

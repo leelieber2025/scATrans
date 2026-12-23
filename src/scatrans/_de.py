@@ -818,6 +818,12 @@ def _run_mixedlm_de(
             # n_genes_failed_fit / failed_fit_rate metadata, so the raw per-gene
             # warning is redundant noise rather than new information.
             with _de_warning_context(extra_categories=(ConvergenceWarning,)):
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r"(?i).*random effects covariance.*singular.*",
+                    category=UserWarning,
+                    module=r"statsmodels\.regression\.mixed_linear_model",
+                )
                 # Full model
                 md_full = smf.mixedlm("y ~ C(condition)", df, groups=df["sample"])
                 m_full = md_full.fit(reml=False, maxiter=200, disp=False)
