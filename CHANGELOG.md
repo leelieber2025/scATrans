@@ -35,7 +35,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - Journal contexts (`"cns"`, `"cell"`, `"science"`) now draw at final printed size for every plotter: real column widths kept exactly on export, 7 pt text, 0.5 pt axes, Arial/Helvetica stack. `"cns"` was 3.5 x 3.0 in with 8 pt text; `"science"` is now 121 mm wide. `"cell"` used to be an alias of `"cns"`.
-- Labels are placed by a deterministic, layout-aware algorithm instead of adjustText.
+- Labels are placed by a deterministic, layout-aware algorithm instead of adjustText; dropped the unused `adjustText` runtime dependency.
+- `MECHANISM_CLASS_COLORS` and the `"mechanism"` palette now use a colorblind-safe Okabe-Ito scheme (`transcription-driven` vermilion, `stabilization-driven` blue, `ambiguous` neutral gray, `unclassified_down` muted purple, `unknown` pale gray).
+- All figures now default to the Arial-first sans-serif font stack (pinned onto artists, without mutating global `rcParams`).
 - Automatic diverging color limits are symmetric around the center.
 - `volcano_plot` uses one compact point size for more than 400 genes and for Up/Down/NS coloring, unless `s`, `point_scale`, `min_size` or `max_size` is set.
 - Term labels drop the trailing accession and wrap instead of being cut; it stays in the returned tables.
