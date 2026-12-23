@@ -398,7 +398,7 @@ comp_mod = comparison_500.with_network(
     top_k=10,
     cluster_method="leiden",        # "leiden" | "louvain" | "mcl" | None
     resolution=1.0,                 # lower (e.g. 0.4-0.6) for coarser macro modules
-    module_label_by="keywords",     # TF-IDF biological keyword summary
+    module_label_by="lca",          # GO DAG consensus common ancestor (fallback: keywords)
     seed=42,
 )
 mod_summary = comp_mod.summarize_modules(min_module_size=3)
@@ -425,11 +425,13 @@ fig, ax, msc_data = scat.pl.compare_module_scatter(
 fig, ax, mmap_data = scat.pl.compare_enrichment_map(
     comp_mod,
     level="module",
+    top_n=None,                # optional global cap (e.g. 100 or 200) on prepared comparisons
     max_terms_per_module=10,
     min_terms_per_module=3,
     min_cluster_size=3,
-    color_by="condition",
-    sector_size="proportional",
+    color_by="condition",      # solid per-timepoint hues (default for level="module" / proportional)
+    sector_size="fdr",         # "equal", "proportional", "nes", "fdr", or "genes"
+    label_mode="module",       # boxed callouts for >=3-term modules; plain GO names for <=2-term
     module_spacing=1.38,       # increase (e.g. 1.6-1.8) for wider gaps between modules
     node_spacing=1.48,         # spacing between circles inside each module
     node_scale=1.0,            # scale circle radii (>1 larger, <1 smaller)

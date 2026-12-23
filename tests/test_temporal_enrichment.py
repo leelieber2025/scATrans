@@ -733,17 +733,46 @@ def test_proportional_sectors_and_transparent_map_labels(temporal_data):
     fig, ax, data = scat.pl.compare_enrichment_map(
         c, sector_size="proportional", show=False, label_repel=False, return_data=True
     )
-    # Pathway T2 has NES=2.0 at Day 1 and NES=0.2 at Week 1 -> Day 1 sector >> Week 1 sector
+    # Pathway T2 is significant only at Day 1 (NES=2.0) and Not significant at Week 1 (NES=0.2)
+    # With default mask_nonsignificant=True, Day 1 occupies 100% (360°) of the circle
     t2 = data["sectors"].query("term_id == 'T2'").set_index("condition")
     span_d1 = float(t2.loc["Day 1", "theta2"] - t2.loc["Day 1", "theta1"])
     span_w1 = float(t2.loc["Week 1", "theta2"] - t2.loc["Week 1", "theta1"])
-    assert span_d1 == pytest.approx(360.0 * 2.0 / 2.2)
-    assert span_w1 == pytest.approx(360.0 * 0.2 / 2.2)
-    assert span_d1 > span_w1
+    assert span_d1 == pytest.approx(360.0)
+    assert span_w1 == pytest.approx(0.0)
     # Pathway labels should not draw opaque/tinted background boxes over nodes/edges
     for txt in ax.texts:
         assert txt.get_bbox_patch() is None
     plt.close(fig)
+
+    # With mask_nonsignificant=False, both raw |NES| values contribute proportionally
+    fig_unmasked, _, data_unmasked = scat.pl.compare_enrichment_map(
+        c,
+        sector_size="proportional",
+        mask_nonsignificant=False,
+        show=False,
+        label_repel=False,
+        return_data=True,
+    )
+    t2_u = data_unmasked["sectors"].query("term_id == 'T2'").set_index("condition")
+    assert float(t2_u.loc["Day 1", "theta2"] - t2_u.loc["Day 1", "theta1"]) == pytest.approx(
+        360.0 * 2.0 / 2.2
+    )
+    assert float(t2_u.loc["Week 1", "theta2"] - t2_u.loc["Week 1", "theta1"]) == pytest.approx(
+        360.0 * 0.2 / 2.2
+    )
+    plt.close(fig_unmasked)
+
+    # Explicit sector_size="fdr" and sector_size="genes" are supported
+    for s_mode in ("fdr", "genes"):
+        fig_m, _, d_m = scat.pl.compare_enrichment_map(
+            c, sector_size=s_mode, show=False, label_repel=False, return_data=True
+        )
+        t2_m = d_m["sectors"].query("term_id == 'T2'").set_index("condition")
+        assert float(t2_m.loc["Day 1", "theta2"] - t2_m.loc["Day 1", "theta1"]) == pytest.approx(
+            360.0
+        )
+        plt.close(fig_m)
 
     with pytest.raises(ValueError, match="sector_size"):
         scat.pl.compare_enrichment_map(c, sector_size="invalid", show=False)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import textwrap
 from collections import defaultdict
+from collections.abc import Mapping
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
@@ -84,16 +85,16 @@ def _draw_sector_key(fig, order, fontsize, bbox, condition_colors=None):
         key_ax.add_patch(
             Wedge(
                 (0, 0),
-                0.44,
+                0.32,
                 t1,
                 t2,
                 facecolor=fc,
                 edgecolor="white" if condition_colors is not None else "#555555",
-                linewidth=0.9 if condition_colors is not None else 0.7,
+                linewidth=0.8 if condition_colors is not None else 0.65,
             )
         )
         mid = np.radians(0.5 * (t1 + t2))
-        x_t, y_t = 0.58 * np.cos(mid), 0.58 * np.sin(mid)
+        x_t, y_t = 0.44 * np.cos(mid), 0.44 * np.sin(mid)
         ha = "left" if np.cos(mid) > 0.25 else "right" if np.cos(mid) < -0.25 else "center"
         va = "bottom" if np.sin(mid) > 0.25 else "top" if np.sin(mid) < -0.25 else "center"
         key_ax.text(
@@ -102,13 +103,13 @@ def _draw_sector_key(fig, order, fontsize, bbox, condition_colors=None):
             str(cond),
             ha=ha,
             va=va,
-            fontsize=max(fontsize - 1.2, 7.0),
+            fontsize=max(fontsize - 1.5, 6.8),
             color="#222222",
             fontweight="medium" if condition_colors is not None else "normal",
         )
     if condition_colors is not None:
         key_ax.add_patch(
-            Circle((0, 0), 0.44, facecolor="none", edgecolor="#333333", linewidth=0.75)
+            Circle((0, 0), 0.32, facecolor="none", edgecolor="#333333", linewidth=0.65)
         )
     key_ax.set_xlim(-1.45, 1.45)
     key_ax.set_ylim(-1.05, 1.05)
@@ -250,6 +251,110 @@ def _deconflict_module_labels(fig, axis, annotations: list, pad_px: float = 5.0)
         axis.set_ylim(ylim)
 
 
+def _term_priority_key(
+    k: tuple[str, str],
+    nodes: pd.DataFrame,
+    comp: EnrichmentComparison,
+    *,
+    prefer_rep: bool = True,
+) -> tuple:
+    """Rank a pathway term by combined FDR and |NES| (with representative & strength tie-breakers)."""
+    is_rep = (
+        bool(nodes.loc[k, "representative"])
+        if prefer_rep and "representative" in nodes.columns
+        else False
+    )
+    fdr_vals = comp.fdr_matrix.loc[k].to_numpy(dtype=float)
+    fin_fdr = fdr_vals[np.isfinite(fdr_vals)]
+    min_fdr = float(fin_fdr.min()) if fin_fdr.size else 1.0
+    neg_log10_fdr = float(-np.log10(np.clip(min_fdr, 1e-300, 1.0)))
+    nes_vals = comp.nes_matrix.loc[k].to_numpy(dtype=float)
+    fin_nes = np.abs(nes_vals[np.isfinite(nes_vals)])
+    max_abs_nes = float(fin_nes.max()) if fin_nes.size else np.nan
+    combined = max_abs_nes * neg_log10_fdr if np.isfinite(max_abs_nes) else neg_log10_fdr
+    strength_val = (
+        float(nodes.loc[k, "strength"])
+        if "strength" in nodes.columns and pd.notna(nodes.loc[k, "strength"])
+        else 0.0
+    )
+    return (
+        not is_rep,
+        -combined,
+        min_fdr,
+        -(max_abs_nes if np.isfinite(max_abs_nes) else 0.0),
+        -strength_val,
+        k,
+    )
+
+
+def _apply_top_n_visible(
+    visible: list[tuple[str, str]],
+    nodes: pd.DataFrame,
+    comp: EnrichmentComparison,
+    top_n: int | Mapping[str, int],
+    *,
+    level: str,
+) -> list[tuple[str, str]]:
+    """Cap displayed pathways on a prepared comparison while preserving module diversity."""
+    if not visible:
+        return visible
+    if isinstance(top_n, Mapping):
+        keep_set: set[tuple[str, str]] = set()
+        by_db: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for k in visible:
+            by_db[str(k[0])].append(k)
+        for db, db_keys in by_db.items():
+            cap = top_n.get(db)
+            if cap is None:
+                cap = top_n.get(_database_family(db))
+            if cap is None or len(db_keys) <= int(cap):
+                keep_set.update(db_keys)
+            else:
+                ranked = sorted(
+                    db_keys,
+                    key=lambda k: _term_priority_key(
+                        k, nodes, comp, prefer_rep=(level == "module")
+                    ),
+                )
+                keep_set.update(ranked[: int(cap)])
+        return [k for k in visible if k in keep_set]
+
+    cap_int = int(top_n)
+    if len(visible) <= cap_int:
+        return visible
+    if level == "module" and "module_id" in nodes.columns:
+        # Keep at least 1 anchor per module first (ordered by module size / priority),
+        # then fill remaining budget across modules by combined FDR + |NES|.
+        mod_groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for k in visible:
+            mod_groups[str(nodes.loc[k, "module_id"])].append(k)
+        ranked_mods = {
+            mid: sorted(m_keys, key=lambda k: _term_priority_key(k, nodes, comp, prefer_rep=True))
+            for mid, m_keys in mod_groups.items()
+        }
+        mod_order = sorted(
+            ranked_mods,
+            key=lambda mid: (
+                -len(ranked_mods[mid]),
+                _term_priority_key(ranked_mods[mid][0], nodes, comp, prefer_rep=False),
+            ),
+        )
+        chosen: set[tuple[str, str]] = set()
+        for mid in mod_order:
+            if len(chosen) >= cap_int:
+                break
+            chosen.add(ranked_mods[mid][0])
+        if len(chosen) < cap_int:
+            rest = [k for k in visible if k not in chosen]
+            rest.sort(key=lambda k: _term_priority_key(k, nodes, comp, prefer_rep=False))
+            chosen.update(rest[: cap_int - len(chosen)])
+        return [k for k in visible if k in chosen]
+
+    ranked_all = sorted(visible, key=lambda k: _term_priority_key(k, nodes, comp, prefer_rep=False))
+    chosen_all = set(ranked_all[:cap_int])
+    return [k for k in visible if k in chosen_all]
+
+
 def _select_module_balanced_terms(
     visible: list[tuple[str, str]],
     nodes: pd.DataFrame,
@@ -323,6 +428,7 @@ def compare_enrichment_map(
     *,
     condition_order=None,
     terms=None,
+    top_n=None,
     level="term",
     max_terms_per_module=None,
     min_terms_per_module=3,
@@ -376,22 +482,29 @@ def compare_enrichment_map(
 
     Two conditions occupy left and right semicircles in condition_order. Three
     or more start at 12 o'clock and proceed clockwise. Set ``sector_size="equal"``
-    (default) for equal-angle sectors or ``sector_size="proportional"`` to scale
-    sector angles by ``|NES|`` (GSEA) or ``-log10(FDR)`` (ORA). All sectors share
-    a symmetric, zero-centered NES scale. Missing is hatched white; nonsignificant
-    is gray when mask_nonsignificant=True. Node area encodes annotated set size.
+    (default) for equal-angle sectors or ``"proportional"`` / ``"nes"`` /
+    ``"fdr"`` / ``"genes"`` to scale sector angles by ``|NES|``,
+    ``-log10(FDR)``, or enriched leading-edge gene count (with single-condition
+    significant pathways occupying 100% when ``mask_nonsignificant=True``).
+    When ``level="module"`` or proportional sectors are used with ``color_by=None``,
+    sectors default to solid per-condition hues (``color_by="condition"``) without
+    a redundant continuous colorbar. Missing is hatched white; nonsignificant is
+    gray when ``mask_nonsignificant=True``. Node area encodes annotated set size.
 
-    Set ``level="term"`` (default) to display all selected pathways, or
-    ``level="module"`` for a module-balanced pathway network that preserves every
-    functional module while sublinearly scaling displayed terms per module
-    between ``min_terms_per_module`` (default 3) and ``max_terms_per_module``
-    (default 10 for ``level="module"``) ranked by combined ``|NES|`` and
-    ``-log10(FDR)`` (keeping each module's representative anchor first).
-    Layout and visual density can be tuned via ``module_spacing`` (default 1.38),
-    ``node_spacing`` (default 1.48 for ``level="module"`` / 1.35 for ``"term"``),
-    ``node_scale``, ``node_border_width``, ``color_by="condition"`` with
-    ``condition_colors``, and ``label_top_n`` (default 10 module labels). Module
-    labels omit internal ``M1:`` prefixes by default (``show_module_id=False``).
+    Pass ``top_n`` (int or per-database mapping) to cap displayed pathways on
+    either raw results or an already-prepared ``EnrichmentComparison``. Set
+    ``level="term"`` (default) to display selected pathways, or ``level="module"``
+    for a module-balanced pathway network that preserves every functional module
+    while sublinearly scaling displayed terms per module between
+    ``min_terms_per_module`` (default 3) and ``max_terms_per_module`` (default 10)
+    ranked by combined ``|NES|`` and ``-log10(FDR)``. Layout and visual density
+    can be tuned via ``module_spacing`` (default 1.38), ``node_spacing``,
+    ``node_scale``, ``node_border_width``, ``condition_colors``, and
+    ``label_top_n``. Use ``label_mode="module"`` to show boxed callouts with
+    leader lines for multi-term modules (>=3 terms, named via GO DAG consensus
+    LCA by default) and plain unboxed GO term names for 2-term pairs and
+    singletons. Module labels omit internal ``M1:`` prefixes by default
+    (``show_module_id=False``).
 
     Pass raw results plus prepare_comparative_enrichment options (gene_sets,
     top_n, organism), or a prepared EnrichmentComparison. A prepared network is
@@ -414,11 +527,24 @@ def compare_enrichment_map(
         raise ValueError("module_edge_cutoff must be between 0 and 1")
     if node_style not in {"split", "facet"}:
         raise ValueError("node_style must be 'split' or 'facet'")
-    sector_size_norm = str(sector_size).lower()
-    if sector_size_norm in {"proportional", "nes", "score", "fdr", "pval", "p", "value"}:
+    sector_size_raw = str(sector_size).lower().strip()
+    if sector_size_raw == "equal":
+        sector_size_norm = "equal"
+        sector_metric_req = "equal"
+    elif sector_size_raw in {"proportional", "score", "value"}:
         sector_size_norm = "proportional"
-    elif sector_size_norm != "equal":
-        raise ValueError("sector_size must be 'equal' or 'proportional'")
+        sector_metric_req = "auto"
+    elif sector_size_raw in {"nes", "abs_nes"}:
+        sector_size_norm = "proportional"
+        sector_metric_req = "nes"
+    elif sector_size_raw in {"fdr", "neg_log10_fdr", "pval", "p", "significance", "sig"}:
+        sector_size_norm = "proportional"
+        sector_metric_req = "fdr"
+    elif sector_size_raw in {"genes", "gene_count", "leading_edge", "count", "hits"}:
+        sector_size_norm = "proportional"
+        sector_metric_req = "genes"
+    else:
+        raise ValueError("sector_size must be 'equal', 'proportional', 'nes', 'fdr', or 'genes'")
     if (
         color_by not in {None, "NES", "neg_log10_fdr", "neg_log10_pval", "neg_log10_p", "condition"}
         or size_by != "gene_set_size"
@@ -434,8 +560,10 @@ def compare_enrichment_map(
             raise ValueError("color_by='neg_log10_pval' conflicts with p_type='adj'")
         color_by = "neg_log10_fdr"
     term_filter = _normalize_terms_filter(terms)
-    if label_mode not in {"all", "representative", "hub", "none"}:
-        raise ValueError("label_mode must be all, representative, hub, or none")
+    if label_mode == "modules":
+        label_mode = "module"
+    if label_mode not in {"all", "representative", "hub", "module", "none"}:
+        raise ValueError("label_mode must be all, representative, hub, module, or none")
     if node_scale <= 0:
         raise ValueError("node_scale must be positive")
     if (
@@ -468,24 +596,64 @@ def compare_enrichment_map(
         isinstance(label_top_n, bool) or not isinstance(label_top_n, int) or label_top_n < 0
     ):
         raise ValueError("label_top_n must be a nonnegative integer")
+    if top_n is not None:
+        if isinstance(top_n, Mapping):
+            for k_db, v_n in top_n.items():
+                if isinstance(v_n, bool) or not isinstance(v_n, int) or v_n < 1:
+                    raise ValueError(f"top_n[{k_db!r}] must be a positive integer")
+        elif isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
+            raise ValueError("top_n must be a positive integer, mapping, or None")
     effective_max_per_module = (
         10 if (level == "module" and max_terms_per_module is None) else max_terms_per_module
     )
     draw_module_labels = (
-        (level == "module" or module_names is not None or label_mode != "representative")
+        (
+            level == "module"
+            or label_mode == "module"
+            or module_names is not None
+            or label_mode != "representative"
+        )
         if show_module_labels is None
         else bool(show_module_labels)
     )
-    if not isinstance(results, EnrichmentComparison) and term_filter is not None:
-        prepare_kwargs["terms"] = term_filter
+    use_module_callouts = level == "module" or label_mode == "module"
+    if not isinstance(results, EnrichmentComparison):
+        if term_filter is not None:
+            prepare_kwargs["terms"] = term_filter
+        if top_n is not None:
+            prepare_kwargs["top_n"] = top_n
     comp = _comparison(results, condition_order, fdr_cutoff, prepare_kwargs, p_type=p_type)
     sig_label = "P-value" if comp.metadata.get("p_type", "adj") == "nominal" else "FDR"
     analysis_type = comp.metadata.get("analysis_type", "gsea")
-    resolved_color_by = (
-        ("neg_log10_fdr" if analysis_type == "ora" else "NES") if color_by is None else color_by
-    )
+    if color_by is None:
+        if (
+            node_style == "split"
+            and len(comp.condition_order) >= 2
+            and (level == "module" or sector_size_norm == "proportional")
+        ):
+            resolved_color_by = "condition"
+        else:
+            resolved_color_by = "neg_log10_fdr" if analysis_type == "ora" else "NES"
+    else:
+        resolved_color_by = color_by
     if resolved_color_by == "NES" and analysis_type == "ora":
         raise ValueError("color_by='NES' is unavailable for ORA comparisons; use 'neg_log10_fdr'")
+    if sector_size_norm == "equal":
+        sector_metric = "equal"
+    elif sector_metric_req == "auto":
+        sector_metric = (
+            "fdr" if (resolved_color_by == "neg_log10_fdr" or analysis_type == "ora") else "nes"
+        )
+    elif sector_metric_req == "nes" and analysis_type == "ora":
+        raise ValueError("sector_size='nes' is unavailable for ORA; use 'fdr' or 'genes'")
+    else:
+        sector_metric = sector_metric_req
+    le_counts: dict[tuple[str, str, str], int] = {}
+    if sector_metric == "genes" and "leading_edge_genes" in comp.term_table.columns:
+        for row_le in comp.term_table.itertuples(index=False):
+            le_counts[(str(row_le.database), str(row_le.term_id), str(row_le.condition))] = len(
+                row_le.leading_edge_genes
+            )
     resolved_cmap = (
         ("YlOrRd" if resolved_color_by == "neg_log10_fdr" else "RdBu_r") if cmap is None else cmap
     )
@@ -563,6 +731,8 @@ def compare_enrichment_map(
             if len(visible)
             else {}
         )
+    if top_n is not None and isinstance(results, EnrichmentComparison) and len(visible):
+        visible = _apply_top_n_visible(visible, nodes, comp, top_n, level=level)
     visible_set = set(visible)
     resolved_cond_colors: dict[str, str] | None = None
     if resolved_color_by == "condition":
@@ -648,7 +818,9 @@ def compare_enrichment_map(
     sizes = pd.to_numeric(nodes.gene_set_size, errors="coerce").to_numpy(dtype=float)
     if len(sizes) and (not np.isfinite(sizes).all() or (sizes <= 0).any()):
         raise ValueError("Positive gene_set_size is required; provide full annotated gene_sets")
-    is_module_subset = effective_max_per_module is not None and len(visible) < len(nodes)
+    is_module_subset = (effective_max_per_module is not None or top_n is not None) and len(
+        visible
+    ) < len(nodes)
     if is_module_subset and len(visible):
         key_to_idx = {k: i for i, k in enumerate(nodes.index)}
         vis_idx = np.array([key_to_idx[k] for k in visible], dtype=int)
@@ -856,26 +1028,47 @@ def compare_enrichment_map(
                 None,
                 "none",
             }:
-                # Prioritize largest modules if module labels are capped on dense maps
-                mod_groups_list = list(nodes.loc[visible].groupby("module_id", sort=True))
-                mod_groups_list.sort(
+                # Separate real modules (>=3 displayed terms) from 2-term pairs & singletons (<=2 terms)
+                raw_groups = list(nodes.loc[visible].groupby("module_id", sort=True))
+                multi_groups = [item for item in raw_groups if len(item[1]) >= 3]
+                small_groups = [item for item in raw_groups if len(item[1]) <= 2]
+                multi_groups.sort(
                     key=lambda item: (
                         -module_total_counts.get(str(item[0]), len(item[1])),
                         str(item[0]),
                     )
                 )
+                small_groups.sort(
+                    key=lambda item: min(
+                        _term_priority_key(k, nodes, comp, prefer_rep=False) for k in item[1].index
+                    )
+                )
+                mod_groups_list = multi_groups + small_groups
+                if label_top_n is None and not use_module_callouts:
+                    labeled_mod_ids = {str(mid) for mid, _ in mod_groups_list}
+                elif label_top_n is None:
+                    # Label top modules (>=3 terms) AND top 2-term/singleton GO terms so
+                    # smaller groups are never starved out of labels.
+                    max_multi = 15 if label_mode == "module" else 10
+                    labeled_mod_ids = {str(mid) for mid, _ in multi_groups[:max_multi]} | {
+                        str(mid) for mid, _ in small_groups[:15]
+                    }
+                else:
+                    cap_lbl = int(label_top_n)
+                    if use_module_callouts and multi_groups and small_groups and cap_lbl >= 2:
+                        n_multi_lbl = min(
+                            len(multi_groups),
+                            max(1, cap_lbl - min(len(small_groups), max(1, cap_lbl // 3))),
+                        )
+                        n_small_lbl = min(len(small_groups), cap_lbl - n_multi_lbl)
+                        labeled_mod_ids = {str(mid) for mid, _ in multi_groups[:n_multi_lbl]} | {
+                            str(mid) for mid, _ in small_groups[:n_small_lbl]
+                        }
+                    else:
+                        labeled_mod_ids = {str(mid) for mid, _ in mod_groups_list[:cap_lbl]}
                 max_mod_total = max(
                     (module_total_counts.get(str(mid), len(g)) for mid, g in mod_groups_list),
                     default=1,
-                )
-                max_mod_labels = (
-                    len(mod_groups_list)
-                    if label_top_n is None and level != "module"
-                    else (
-                        min(len(mod_groups_list), 10)
-                        if label_top_n is None
-                        else min(len(mod_groups_list), int(label_top_n))
-                    )
                 )
                 all_mod_centers = np.array(
                     [g[["x", "y"]].to_numpy(dtype=float).mean(axis=0) for _, g in mod_groups_list]
@@ -927,7 +1120,7 @@ def compare_enrichment_map(
                     else:
                         center = coords[0]
                         mod_rad = pad
-                    if draw_module_labels and m_rank < max_mod_labels:
+                    if draw_module_labels and str(module_id) in labeled_mod_ids:
                         lca_raw = (
                             str(group["lca_name"].iloc[0]).strip()
                             if "lca_name" in group.columns and pd.notna(group["lca_name"].iloc[0])
@@ -938,7 +1131,21 @@ def compare_enrichment_map(
                             if "keywords" in group.columns and pd.notna(group["keywords"].iloc[0])
                             else ""
                         )
-                        if level == "module" and not module_names:
+                        # Singletons and 2-term pairs are labeled directly with their GO term name
+                        use_go_term_label = len(coords) <= 2
+                        rep_rows = (
+                            group[group["representative"]]
+                            if "representative" in group.columns
+                            else group.iloc[:1]
+                        )
+                        rep_term_txt = str(
+                            rep_rows["term_name"].iloc[0]
+                            if not rep_rows.empty
+                            else group["term_name"].iloc[0]
+                        ).strip()
+                        if use_go_term_label:
+                            mod_name_txt = rep_term_txt
+                        elif use_module_callouts and not module_names:
                             if module_label_by == "keywords" and kw_raw:
                                 mod_name_txt = " · ".join(kw_raw.split(" · ")[:2])
                             elif lca_raw and module_label_by in {None, "lca", "go_lca", "ancestor"}:
@@ -946,24 +1153,29 @@ def compare_enrichment_map(
                             elif kw_raw:
                                 mod_name_txt = " · ".join(kw_raw.split(" · ")[:2])
                             else:
-                                mod_name_txt = str(group.module_name.iloc[0])
+                                mod_name_txt = (
+                                    str(group.module_name.iloc[0]).strip() or rep_term_txt
+                                )
                         else:
-                            mod_name_txt = str(group.module_name.iloc[0])
-                        prefix = f"{module_id}: " if show_module_id else ""
-                        n_shown = len(group)
-                        n_total = module_total_counts.get(str(module_id), n_shown)
-                        if level == "module":
+                            mod_name_txt = str(group.module_name.iloc[0]).strip() or rep_term_txt
+                        prefix = (
+                            f"{module_id}: " if (show_module_id and not use_go_term_label) else ""
+                        )
+                        if use_module_callouts:
                             title_line = textwrap.fill(
                                 f"{prefix}{mod_name_txt}",
-                                width=20,
+                                width=22,
                                 break_long_words=False,
                             )
-                            count_line = (
-                                f"{n_total} pathways (top {n_shown})"
-                                if n_shown < n_total
-                                else f"{n_total} pathways"
-                            )
-                            label_str = f"{title_line}\n{count_line}"
+                            if use_go_term_label:
+                                label_str = title_line
+                            else:
+                                count_line = (
+                                    f"{n_total} pathways (top {n_shown})"
+                                    if n_shown < n_total
+                                    else f"{n_total} pathways"
+                                )
+                                label_str = f"{title_line}\n{count_line}"
                         else:
                             count_sfx = (
                                 (
@@ -979,51 +1191,71 @@ def compare_enrichment_map(
                                 width=20,
                                 break_long_words=False,
                             )
-                        if level == "module":
-                            # Push initial label radially outward from local dense cluster
-                            # so labels fan out around the perimeter with crisp leader lines.
-                            dists_m = np.linalg.norm(all_mod_centers - center, axis=1)
-                            local_mask = dists_m <= max(span * 0.35, mod_rad * 4.5)
-                            ref_center = (
-                                all_mod_centers[local_mask].mean(axis=0)
-                                if local_mask.sum() >= 3
-                                else global_center
-                            )
-                            out_vec = center - ref_center
-                            out_norm = float(np.linalg.norm(out_vec))
-                            if out_norm > 1e-6:
-                                out_dir = out_vec / out_norm
+                        if use_module_callouts:
+                            if use_go_term_label:
+                                # Plain GO term label: no box, no leader line — visually distinct from modules
+                                ann = axis.annotate(
+                                    label_str,
+                                    xy=(float(center[0]), float(center[1])),
+                                    xytext=(
+                                        float(center[0]),
+                                        float(coords[:, 1].max())
+                                        + float(group.radius.max()) * 1.35,
+                                    ),
+                                    fontsize=max(fontsize - 1.7, 6.8),
+                                    ha="center",
+                                    va="bottom",
+                                    color="#374151",
+                                    fontweight="normal",
+                                    zorder=6,
+                                )
+                                module_annotations.append(ann)
                             else:
-                                ang = m_rank * 2.399963229728653
-                                out_dir = np.array([np.cos(ang), np.sin(ang)])
-                            init_xy = center + out_dir * (mod_rad + max(pad * 1.4, span * 0.045))
-                            ann = axis.annotate(
-                                label_str,
-                                xy=(float(center[0]), float(center[1])),
-                                xytext=(float(init_xy[0]), float(init_xy[1])),
-                                fontsize=max(fontsize - 1.4, 7.0),
-                                ha="center",
-                                va="center",
-                                color="#111827",
-                                fontweight="medium",
-                                bbox={
-                                    "boxstyle": "round,pad=0.22",
-                                    "facecolor": "white",
-                                    "edgecolor": "#D1D5DB",
-                                    "linewidth": 0.55,
-                                    "alpha": 0.92,
-                                },
-                                arrowprops={
-                                    "arrowstyle": "-",
-                                    "color": "#6B7280",
-                                    "lw": 0.65,
-                                    "alpha": 0.80,
-                                    "shrinkA": 2,
-                                    "shrinkB": 4,
-                                },
-                                zorder=7,
-                            )
-                            module_annotations.append(ann)
+                                # Module summary callout: rounded box + crisp leader line
+                                dists_m = np.linalg.norm(all_mod_centers - center, axis=1)
+                                local_mask = dists_m <= max(span * 0.35, mod_rad * 4.5)
+                                ref_center = (
+                                    all_mod_centers[local_mask].mean(axis=0)
+                                    if local_mask.sum() >= 3
+                                    else global_center
+                                )
+                                out_vec = center - ref_center
+                                out_norm = float(np.linalg.norm(out_vec))
+                                if out_norm > 1e-6:
+                                    out_dir = out_vec / out_norm
+                                else:
+                                    ang = m_rank * 2.399963229728653
+                                    out_dir = np.array([np.cos(ang), np.sin(ang)])
+                                init_xy = center + out_dir * (
+                                    mod_rad + max(pad * 1.4, span * 0.045)
+                                )
+                                ann = axis.annotate(
+                                    label_str,
+                                    xy=(float(center[0]), float(center[1])),
+                                    xytext=(float(init_xy[0]), float(init_xy[1])),
+                                    fontsize=max(fontsize - 1.4, 7.0),
+                                    ha="center",
+                                    va="center",
+                                    color="#111827",
+                                    fontweight="medium",
+                                    bbox={
+                                        "boxstyle": "round,pad=0.22",
+                                        "facecolor": "white",
+                                        "edgecolor": "#D1D5DB",
+                                        "linewidth": 0.55,
+                                        "alpha": 0.92,
+                                    },
+                                    arrowprops={
+                                        "arrowstyle": "-",
+                                        "color": "#6B7280",
+                                        "lw": 0.65,
+                                        "alpha": 0.80,
+                                        "shrinkA": 2,
+                                        "shrinkB": 4,
+                                    },
+                                    zorder=7,
+                                )
+                                module_annotations.append(ann)
                         else:
                             axis.text(
                                 float(center[0]),
@@ -1059,11 +1291,13 @@ def compare_enrichment_map(
                     raw_weights = []
                     for condition in conditions:
                         st = comp.status_matrix.loc[key, condition]
-                        if st == "Missing":
+                        if st == "Missing" or (mask_nonsignificant and st == "Not significant"):
                             raw_weights.append(0.0)
-                        elif resolved_color_by == "NES" or (
-                            resolved_color_by == "condition" and analysis_type != "ora"
-                        ):
+                        elif sector_metric == "genes":
+                            raw_weights.append(
+                                float(le_counts.get((str(key[0]), str(key[1]), str(condition)), 0))
+                            )
+                        elif sector_metric == "nes":
                             v = comp.nes_matrix.loc[key, condition]
                             raw_weights.append(abs(float(v)) if pd.notna(v) else 0.0)
                         else:
@@ -1117,21 +1351,7 @@ def compare_enrichment_map(
                     elif mask_nonsignificant and status == "Not significant":
                         color = "#DDDDDD"
                     elif resolved_color_by == "condition" and resolved_cond_colors is not None:
-                        base_rgb = np.array(to_rgb(resolved_cond_colors[condition]), dtype=float)
-                        strength_v = (
-                            abs(float(nes))
-                            if (analysis_type != "ora" and pd.notna(nes))
-                            else (
-                                -np.log10(max(float(fdr_val), 1e-300))
-                                if pd.notna(fdr_val)
-                                else color_bounds[0]
-                            )
-                        )
-                        t_int = float(np.clip(norm(strength_v), 0.0, 1.0))
-                        # Modulate intensity in [0.48, 1.0] so hue stays unmistakably distinct
-                        alpha_blend = 0.48 + 0.52 * t_int
-                        rgb = base_rgb * alpha_blend + (1.0 - alpha_blend)
-                        color = tuple(np.clip(rgb, 0.0, 1.0))
+                        color = to_rgb(resolved_cond_colors[condition])
                     else:
                         color = color_map(norm(metric_val))
                     hatch = "///" if status == "Missing" else None
@@ -1193,6 +1413,19 @@ def compare_enrichment_map(
                 label_nodes = label_nodes.sort_values(
                     "strength", ascending=False, kind="stable"
                 ).head(label_top_n if label_top_n is not None else 10)
+            elif label_mode == "module":
+                # If clustering is disabled or show_modules=False, fall back to labeling top GO terms
+                if not show_modules or comp.metadata.get("network", {}).get("cluster_method") in {
+                    None,
+                    "none",
+                }:
+                    ranked_v = sorted(
+                        visible, key=lambda k: _term_priority_key(k, nodes, comp, prefer_rep=False)
+                    )
+                    keep_v = ranked_v[: (20 if label_top_n is None else int(label_top_n))]
+                    label_nodes = label_nodes.loc[keep_v]
+                else:
+                    label_nodes = label_nodes.iloc[:0]
             elif label_mode == "none":
                 label_nodes = label_nodes.iloc[:0]
             if label_top_n is not None:
@@ -1332,7 +1565,7 @@ def compare_enrichment_map(
                     fig,
                     order,
                     fontsize,
-                    [0.68, 0.025, 0.22, 0.13],
+                    [0.73, 0.025, 0.17, 0.095],
                     condition_colors=resolved_cond_colors,
                 )
         else:
@@ -1349,11 +1582,16 @@ def compare_enrichment_map(
                 caption = f"Condition: {order[0]}"
             else:
                 text = "Left → right: " if len(order) == 2 else "Clockwise from top: "
-                prop_note = (
-                    f" · Sector angle proportional to {'|NES|' if (resolved_color_by == 'NES' or (resolved_color_by == 'condition' and analysis_type != 'ora')) else f'-log10({sig_label})'}"
-                    if sector_size_norm == "proportional"
-                    else ""
-                )
+                if sector_size_norm == "proportional":
+                    if sector_metric == "genes":
+                        metric_txt = "enriched gene count"
+                    elif sector_metric == "fdr":
+                        metric_txt = f"-log10({sig_label})"
+                    else:
+                        metric_txt = "|NES|"
+                    prop_note = f" · Sector angle proportional to {metric_txt}"
+                else:
+                    prop_note = ""
                 mod_cap_note = (
                     f" · ≤{effective_max_per_module} terms/module ({f'{sig_label} + |NES|' if analysis_type != 'ora' else sig_label})"
                     if effective_max_per_module is not None

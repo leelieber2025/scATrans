@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.11.8] - 2026-12-23
+
+### Added
+
+- **Bundled GO DAG & Consensus LCA module naming** (`src/scatrans/enrich/_go_dag.py`, `src/scatrans/data/go_dag.tsv.gz`):
+  - Added a compact (~630 KB, CC BY 4.0) Gene Ontology DAG table (38,092 active terms + alt-ID redirects) and `module_label_by="lca"` in `EnrichmentComparison.with_network` to summarize multi-term GO modules with their deepest high-coverage common ancestor (Consensus / Majority LCA), excluding overly generic top-level GO terms and gracefully falling back to stem-deduplicated keywords for KEGG-only modules.
+- **Redesigned module-balanced enrichment map & tunable controls** (`pl.compare_enrichment_map`):
+  - Rebuilt `level="module"` as a **module-balanced pathway network** that preserves every functional module (including smaller modules) while sublinearly scaling displayed terms per module between `min_terms_per_module` (default `3`) and `max_terms_per_module` (default `10`), ranked by combined `|NES|` and `-log10(FDR)`.
+  - Added native `top_n` support directly on `compare_enrichment_map` for both raw results and already-prepared `EnrichmentComparison` objects.
+  - Added `sector_size` modes `"equal"`, `"proportional"`, `"nes"`, `"fdr"`, and `"genes"` (enriched leading-edge gene count); when `mask_nonsignificant=True`, single-condition significant pathways occupy 100% of the circle.
+  - Added `color_by="condition"` with `condition_colors` (solid, high-contrast per-condition hues without a redundant continuous colorbar; now the default for `level="module"` and proportional sectors when `color_by=None`).
+  - Added `label_mode="module"` (boxed callouts with leader lines for ≥3-term modules; plain unboxed GO term names for 2-term pairs and singletons), `show_module_id=False` (default across module plots to avoid non-standard `M1:`/`M3:` prefixes), and tunable `module_spacing`, `node_spacing`, `node_border_width`.
+
+### Changed
+
+- **Community-aware & similarity-driven network layout** (`EnrichmentComparison.with_network`):
+  - Softened cross-module bridge weights during spring layout so modules inside large connected components separate cleanly, and replaced the uniform grid packing of disconnected components with Classical MDS driven by continuous inter-component gene/pathway similarity.
+- **Cleaner map aesthetics** (`pl.compare_enrichment_map`):
+  - Omitted redundant background ellipses around single-node isolates, enlarged nodes with thinner outer borders, added pixel-space label deconfliction (`_deconflict_module_labels`), and made the condition sector key more compact.
+  - Updated `docs/user_guide/temporal_enrichment.md` and re-executed `docs/tutorials/t_gse248765_temporal_comparison.ipynb`.
+
 ## [0.11.7] - 2026-12-21
 
 ### Fixed

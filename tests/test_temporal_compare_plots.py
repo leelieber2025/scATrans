@@ -743,3 +743,34 @@ def test_go_consensus_lca_module_naming():
     # Single term or unknown IDs return None gracefully
     assert consensus_go_lca(["GO:0032755"]) is None
     assert consensus_go_lca(["mmu04060", "mmu04668"]) is None
+
+
+def test_compare_enrichment_map_top_n_on_prepared_comparison():
+    results, gene_sets = _modular_gsea_2tp()
+    comp = prepare_comparative_enrichment(
+        results,
+        condition_order=["Day 1", "Week 1"],
+        gene_sets=gene_sets,
+        build_network=True,
+        similarity="hybrid",
+        min_similarity=0.2,
+        cluster_method="mcl",
+    )
+    total_terms = len(comp.nes_matrix)
+    assert total_terms >= 6
+
+    # Works on already-prepared EnrichmentComparison for both level="term" and level="module"
+    fig_t, _, d_t = compare_enrichment_map(
+        comp, level="term", top_n=4, label_repel=False, show=False, return_data=True
+    )
+    assert len(d_t["displayed_terms"]) == 4
+    plt.close(fig_t)
+
+    fig_m, _, d_m = compare_enrichment_map(
+        comp, level="module", top_n=5, label_repel=False, show=False, return_data=True
+    )
+    assert len(d_m["displayed_terms"]) == 5
+    plt.close(fig_m)
+
+    with pytest.raises(ValueError, match="top_n"):
+        compare_enrichment_map(comp, top_n=0, show=False)
