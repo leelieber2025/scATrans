@@ -5,20 +5,21 @@ scATrans does not replace differential expression for gene discovery. Instead:
 1. a **standard DE** step selects the changed genes (package backends via
    :func:`~scatrans.tl.differential_expression`, or an external table /
    callable);
-2. scATrans **partitions** those DE genes by mechanism — the nascent residual
-   scores *transcription support*, labeling transcription-driven versus
-   stabilization-driven changes (both can be real expression changes).
+2. scATrans **partitions** those DE genes by mechanism — the log-scale U/S
+   contrast scores *transcription support*, separating transcription-driven
+   versus post-transcriptional (``stabilization-driven`` / ``destabilization-driven``,
+   encompassing mRNA stability, splicing/intron-retention release, and nuclear
+   export; literal stabilization requires orthogonal decay/kinetics evidence).
 
 Design rules:
 
 - per-gene labels (``transcription_support``, ``mechanism_class``,
-  ``mechanism_confidence``) are exploratory; confidence is scaled by
-  :func:`~scatrans.qc.regime_diagnosis`;
-- program-level tests (:func:`~scatrans.tl.program_mechanism`) are preferred
-  for claims;
-- the residual annotates and ranks DE genes; it does not remove them.
-
-Down-regulation is not yet mechanism-resolved (``unclassified_down``).
+  ``mechanism_confidence``) are exploratory; confidence is FDR-calibrated and
+  scaled by :func:`~scatrans.qc.regime_diagnosis`;
+- program-level tests (:func:`~scatrans.tl.program_mechanism`,
+  :func:`~scatrans.tl.program_mechanism_sample_level`,
+  :func:`~scatrans.tl.program_mechanism_bootstrap`) are preferred for claims;
+- the contrast annotates and ranks DE genes; it does not remove them.
 """
 
 from __future__ import annotations

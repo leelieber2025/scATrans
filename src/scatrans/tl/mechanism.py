@@ -242,15 +242,22 @@ def annotate_mechanism_class(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Add a STATIC transcription-vs-stabilization mechanism label per gene.
 
-    Annotation only — does NOT change gene-list membership. The nascent
-    unspliced-excess residual is robust-standardized into ``transcription_support``
-    (a z-score); up-regulated genes are then labeled:
+    Annotation only — does NOT change gene-list membership. On the log-contrast
+    path (default), ``transcription_support`` is the signed log2 contrast
+    ``sign(logFC) * (dU - 0.5*dS) / log(2)`` (scale-free effect size) and genes
+    are gated by a Student-t / limma moderated-t test:
 
-    - ``transcription-driven``   : support >= +``class_threshold``
-    - ``stabilization-driven``   : support <= -``class_threshold``
-    - ``ambiguous``              : in between
-    - ``unclassified_down``      : logFC < 0 (validated contrast is up-regulation)
-    - ``unknown``                : residual missing, or gene below the count threshold
+    - ``transcription-driven``   : significant positive contrast (``phi`` closer to 1)
+    - ``stabilization-driven``   : significant negative contrast for up-regulated genes
+      (a **post-transcriptional** signal encompassing mRNA stability, splicing/intron-
+      retention release, and nuclear export; literal stabilization requires orthogonal
+      decay or metabolic-labeling evidence)
+    - ``destabilization-driven`` : significant negative contrast for down-regulated genes
+      (post-transcriptional destabilization / accelerated decay)
+    - ``ambiguous``              : within sampling uncertainty or intermediate mixed regime
+    - ``unclassified_down``      : down-regulated gene when ``classify_downregulated=False``
+      or legacy residual mode is used
+    - ``unknown``                : missing contrast or gene failing U/S count minimums
       (``valid_expr=False``)
 
     Per-gene labels are exploratory. The ``"high_precision"`` preset raises the
@@ -1012,6 +1019,7 @@ def program_mechanism_induction_matched(
     winsorize_support_pct: tuple[float, float] = (1.0, 99.0),
     nearest_k: int = 5,
     methods: Sequence[str] = ("regression", "nearest"),
+    covariates: Sequence[str] | None = None,
     adata: Any | None = None,
     groupby: str | None = None,
     target_group: str | None = None,
@@ -1113,6 +1121,26 @@ def program_mechanism_induction_matched(
 
     S = support.reindex(uni).to_numpy(float)
     L = logfc.reindex(uni).to_numpy(float)
+    extra_cov_cols: list[np.ndarray] = []
+    extra_cov_names: list[str] = []
+    if covariates is not None:
+        for cov_name in covariates:
+            c_str = str(cov_name)
+            if c_str == logfc_col:
+                continue
+            if c_str not in results.columns:
+                raise KeyError(f"covariate column {c_str!r} not in results columns")
+            c_vals = pd.to_numeric(results[c_str].reindex(uni), errors="coerce").to_numpy(float)
+            fin_c = np.isfinite(c_vals)
+            if not np.any(fin_c):
+                continue
+            # Impute any isolated NaNs to median and log1p-transform non-negative count/length covariates
+            med_c = float(np.median(c_vals[fin_c]))
+            c_vals = np.where(fin_c, c_vals, med_c)
+            if float(np.min(c_vals)) >= 0.0 and float(np.max(c_vals)) > 10.0:
+                c_vals = np.log1p(c_vals)
+            extra_cov_cols.append(c_vals)
+            extra_cov_names.append(c_str)
     if winsorize_support_pct is not None:
         lo_p, hi_p = winsorize_support_pct
         if not (0.0 <= lo_p < hi_p <= 100.0):
@@ -1140,10 +1168,12 @@ def program_mechanism_induction_matched(
         if "regression" in methods_set:
             # need both classes present
             if is_prog.sum() >= min_genes and (~is_prog).sum() >= 3:
-                X = np.column_stack([np.ones(len(uni)), L, is_prog.astype(float)])
+                cols_X = [np.ones(len(uni)), L, *extra_cov_cols, is_prog.astype(float)]
+                X = np.column_stack(cols_X)
+                prog_idx = X.shape[1] - 1
                 beta, se, pval = _ols_coef_se_p(X, S)
-                se_prog = float(se[2])
-                p_prog = float(pval[2])
+                se_prog = float(se[prog_idx])
+                p_prog = float(pval[prog_idx])
                 if (adata is not None) or (inter_gene_cor is not None):
                     rho = (
                         float(inter_gene_cor)
@@ -1161,13 +1191,15 @@ def program_mechanism_induction_matched(
                     se_prog = se_prog * float(np.sqrt(vif))
                     dof_reg = max(int(len(uni) - X.shape[1]), 1)
                     if np.isfinite(se_prog) and se_prog > 0:
-                        p_prog = float(2.0 * stats.t.sf(abs(float(beta[2]) / se_prog), df=dof_reg))
+                        p_prog = float(2.0 * stats.t.sf(abs(float(beta[prog_idx]) / se_prog), df=dof_reg))
                     row["inter_gene_cor"] = float(rho)
                     row["vif"] = float(vif)
-                row["regression_beta"] = float(beta[2])
+                row["regression_beta"] = float(beta[prog_idx])
                 row["regression_se"] = se_prog
                 row["regression_p"] = p_prog
                 row["regression_logfc_beta"] = float(beta[1])
+                if extra_cov_names:
+                    row["regression_covariates"] = ",".join([logfc_col, *extra_cov_names])
                 reg_p = p_prog
             else:
                 row["regression_beta"] = np.nan

@@ -591,3 +591,37 @@ def test_program_mechanism_bootstrap_ci_and_sample_size_invariance():
     assert boot.loc["TXN", "p_boot"] < 0.05
     assert boot.loc["STAB", "p_boot"] < 0.05
 
+
+def test_induction_matched_structural_covariates_and_concordance():
+    """program_mechanism_induction_matched adjusts for U depth / intron covariates and flags discordance."""
+    rng = np.random.default_rng(71)
+    n = 120
+    introns = np.concatenate([rng.integers(1, 5, 20), rng.integers(10, 30, n - 20)]).astype(float)
+    u_tot = np.concatenate([rng.uniform(50, 300, 20), rng.uniform(2000, 10000, n - 20)])
+    lfc = rng.uniform(1.0, 4.0, n)
+    # Support purely driven by intron count (zero true program effect!)
+    support = 0.8 * np.log1p(introns) + rng.normal(0.0, 0.3, n)
+    df = pd.DataFrame(
+        {
+            "logFC": lfc,
+            "p_adj": 1e-4,
+            "transcription_support": support,
+            "total_u_counts": u_tot,
+            "intron_number": introns,
+        },
+        index=[f"G{i}" for i in range(n)],
+    )
+    prog = [f"G{i}" for i in range(20)]
+    naive = scat.program_mechanism_induction_matched(df, {"SHORT": prog}, min_genes=5)
+    adj = scat.program_mechanism_induction_matched(
+        df,
+        {"SHORT": prog},
+        min_genes=5,
+        covariates=("total_u_counts", "intron_number"),
+    )
+    assert naive.iloc[0]["regression_p"] < 0.01  # confounded by intron count
+    assert adj.iloc[0]["regression_p"] > 0.10  # disappears after controlling structural covariates
+    assert "methods_concordant" in adj.columns
+    assert "intron_number" in adj.iloc[0]["regression_covariates"]
+
+
