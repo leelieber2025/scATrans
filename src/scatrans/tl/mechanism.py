@@ -906,26 +906,21 @@ def program_mechanism(
     has_du_ds = ("delta_u" in df.columns) and ("delta_s" in df.columns)
     du_ser = pd.to_numeric(df["delta_u"], errors="coerce") if has_du_ds else None
     ds_ser = pd.to_numeric(df["delta_s"], errors="coerce") if has_du_ds else None
+    lfc_ser = pd.to_numeric(df["logFC"], errors="coerce") if "logFC" in df.columns else None
+
+    use_phi_bg_contrast = bool(
+        support_col is None
+        and has_du_ds
+        and du_ser is not None
+        and ds_ser is not None
+        and SUPPORT_COL in df.columns
+        and CONTRAST_COL in df.columns
+    )
 
     if support_col is not None:
         if support_col not in df.columns:
             raise KeyError(f"support_col={support_col!r} not in results columns")
         support = pd.to_numeric(df[support_col], errors="coerce").to_numpy(float)
-    elif (
-        has_du_ds
-        and du_ser is not None
-        and ds_ser is not None
-        and SUPPORT_COL in df.columns
-        and CONTRAST_COL in df.columns
-    ):
-        # On log-contrast tables, dU - 0.5*dS scales with induction magnitude (pure
-        # transcription with larger fold change looks "more transcriptional" than a
-        # weaker pure-transcription background). Use the induction-invariant log2 EISA
-        # ratio R = (dU - dS)/log(2) (masked by finite support / valid_expr) for
-        # competitive testing, and also report aggregate program_phi = sum(dU)/sum(dS).
-        sup_mask = np.isfinite(pd.to_numeric(df[SUPPORT_COL], errors="coerce").to_numpy(float))
-        r_vals = (du_ser.to_numpy(float) - ds_ser.to_numpy(float)) / np.log(2.0)
-        support = np.where(sup_mask, r_vals, np.nan)
     elif SUPPORT_COL in df.columns:
         support = pd.to_numeric(df[SUPPORT_COL], errors="coerce").to_numpy(float)
     else:
@@ -954,26 +949,83 @@ def program_mechanism(
         if n < min_genes:
             continue
         filtered_out = [g for g in in_table if g not in in_set]
-        fg = s.loc[in_set].to_numpy(float)
-        # background: generic genes (in no program) when exclude_other_programs,
-        # else all tested genes outside the current set.
         bg_idx = (
             universe.difference(all_set) if exclude_other_programs else universe.difference(in_set)
         )
-        bg = s.loc[bg_idx].to_numpy(float)
-        if len(bg) == 0 and exclude_other_programs:
+        if len(bg_idx) == 0 and exclude_other_programs:
             logger.warning(
                 "program_mechanism: generic background empty for %r (all tested genes "
                 "are inside some program); falling back to competitive background.",
                 name,
             )
             bg_idx = universe.difference(in_set)
-            bg = s.loc[bg_idx].to_numpy(float)
-        if len(bg) == 0:
+        if len(bg_idx) == 0:
             continue
+
+        if use_phi_bg_contrast and du_ser is not None and ds_ser is not None:
+            du_fg = du_ser.loc[in_set].to_numpy(float)
+            ds_fg = ds_ser.loc[in_set].to_numpy(float)
+            du_bg = du_ser.loc[bg_idx].to_numpy(float)
+            ds_bg = ds_ser.loc[bg_idx].to_numpy(float)
+            # Direction sign (+1 up, -1 down) from logFC when available, else delta_s
+            if lfc_ser is not None:
+                lfc_fg = lfc_ser.loc[in_set].to_numpy(float)
+                lfc_bg = lfc_ser.loc[bg_idx].to_numpy(float)
+                sign_fg = np.where(
+                    np.isfinite(lfc_fg) & (lfc_fg != 0), np.sign(lfc_fg), np.sign(ds_fg)
+                )
+                sign_bg = np.where(
+                    np.isfinite(lfc_bg) & (lfc_bg != 0), np.sign(lfc_bg), np.sign(ds_bg)
+                )
+            else:
+                sign_fg = np.sign(ds_fg)
+                sign_bg = np.sign(ds_bg)
+            # Background |dS|-weighted transcriptional fraction phi_bg estimated on
+            # meaningfully changed background genes (|dS| >= 0.2); if background is
+            # unperturbed (all |dS| < 0.2), anchor at phi_bg = 1.0 (pure transcription).
+            bg_changed = np.isfinite(ds_bg) & np.isfinite(du_bg) & (np.abs(ds_bg) >= 0.2)
+            denom_bg = float(np.nansum(np.abs(ds_bg[bg_changed]))) if np.any(bg_changed) else 0.0
+            if int(np.sum(bg_changed)) >= 5 and denom_bg > 1e-8:
+                phi_bg_raw = float(np.nansum(sign_bg[bg_changed] * du_bg[bg_changed]) / denom_bg)
+                phi_bg_eff = float(np.clip(phi_bg_raw, 0.0, 1.5))
+            else:
+                phi_bg_raw = np.nan
+                phi_bg_eff = 1.0
+            # Direction-signed excess relative to background phi_bg:
+            # > 0 = more transcriptional than background (for BOTH up and down programs),
+            # and invariant to induction strength whenever program and background share the same phi!
+            fg = sign_fg * (du_fg - phi_bg_eff * ds_fg) / np.log(2.0)
+            bg = sign_bg * (du_bg - phi_bg_eff * ds_bg) / np.log(2.0)
+            denom_fg = float(np.nansum(np.abs(ds_fg)))
+            phi_fg_raw = float(np.nansum(sign_fg * du_fg) / denom_fg) if denom_fg > 1e-8 else np.nan
+            maj_down = bool(np.mean(sign_fg < 0) > 0.5)
+        else:
+            fg = s.loc[in_set].to_numpy(float)
+            bg = s.loc[bg_idx].to_numpy(float)
+            phi_fg_raw = np.nan
+            phi_bg_raw = np.nan
+            maj_down = False
+            if has_du_ds and du_ser is not None and ds_ser is not None:
+                du_fg = du_ser.loc[in_set].to_numpy(float)
+                ds_fg = ds_ser.loc[in_set].to_numpy(float)
+                du_bg = du_ser.loc[bg_idx].to_numpy(float)
+                ds_bg = ds_ser.loc[bg_idx].to_numpy(float)
+                d_fg = float(np.nansum(np.abs(ds_fg)))
+                d_bg = float(np.nansum(np.abs(ds_bg)))
+                if d_fg > 1e-8:
+                    phi_fg_raw = float(np.nansum(np.sign(ds_fg) * du_fg) / d_fg)
+                if d_bg > 1e-8:
+                    phi_bg_raw = float(np.nansum(np.sign(ds_bg) * du_bg) / d_bg)
+
         use_camera = (adata is not None) or (inter_gene_cor is not None)
         fg_mean, bg_mean = float(np.mean(fg)), float(np.mean(bg))
         U, p_mw = stats.mannwhitneyu(fg, bg, alternative="two-sided")
+        if use_phi_bg_contrast and not use_camera:
+            # Welch t-test on background-phi-centered directional excess e
+            t_w, p_w = stats.ttest_ind(fg, bg, equal_var=False, nan_policy="omit")
+            p_eff = float(p_w) if np.isfinite(p_w) else float(p_mw)
+        else:
+            p_eff = float(p_mw)
         row_rec: dict[str, Any] = {
             "program": name,
             "n_genes": int(n),
@@ -983,15 +1035,12 @@ def program_mechanism(
             "mean_support": fg_mean,
             "bg_mean_support": bg_mean,
             "U": float(U),
-            "p_value": float(p_mw),
+            "p_value": p_eff,
+            "_maj_down": maj_down,
         }
-        if has_du_ds and du_ser is not None and ds_ser is not None:
-            sum_du_fg = float(np.nansum(du_ser.loc[in_set].to_numpy(float)))
-            sum_ds_fg = float(np.nansum(ds_ser.loc[in_set].to_numpy(float)))
-            sum_du_bg = float(np.nansum(du_ser.loc[bg_idx].to_numpy(float)))
-            sum_ds_bg = float(np.nansum(ds_ser.loc[bg_idx].to_numpy(float)))
-            row_rec["program_phi"] = (sum_du_fg / sum_ds_fg) if abs(sum_ds_fg) > 1e-8 else np.nan
-            row_rec["bg_phi"] = (sum_du_bg / sum_ds_bg) if abs(sum_ds_bg) > 1e-8 else np.nan
+        if has_du_ds:
+            row_rec["program_phi"] = phi_fg_raw
+            row_rec["bg_phi"] = phi_bg_raw
         if use_camera:
             if inter_gene_cor is not None:
                 rho = float(inter_gene_cor)
@@ -1006,18 +1055,28 @@ def program_mechanism(
                 )
             vif = 1.0 + (n - 1.0) * max(0.0, rho)
             n_bg = len(bg)
-            df_cam = n + n_bg - 2
-            if df_cam >= 1:
+            v_fg = float(np.var(fg, ddof=1)) if n > 1 else 0.0
+            v_bg = float(np.var(bg, ddof=1)) if n_bg > 1 else 0.0
+            if use_phi_bg_contrast:
+                # Welch-style VIF-inflated SE (respects unequal variance between fg and bg)
+                se2_fg = vif * v_fg / max(n, 1)
+                se2_bg = v_bg / max(n_bg, 1)
+                se_cam = float(np.sqrt(max(se2_fg + se2_bg, 0.0)))
+                denom_df = (se2_fg**2) / max(n - 1, 1) + (se2_bg**2) / max(n_bg - 1, 1)
+                df_cam = (
+                    float((se2_fg + se2_bg) ** 2 / denom_df)
+                    if denom_df > 0
+                    else float(n + n_bg - 2)
+                )
+            else:
+                df_cam = float(n + n_bg - 2)
                 ss_fg = float(np.sum((fg - fg_mean) ** 2))
                 ss_bg = float(np.sum((bg - bg_mean) ** 2))
-                sp = np.sqrt(max((ss_fg + ss_bg) / df_cam, 0.0))
-                se_cam = sp * np.sqrt(vif / n + 1.0 / n_bg)
-                if np.isfinite(se_cam) and se_cam > 0:
-                    t_cam = (fg_mean - bg_mean) / se_cam
-                    p_cam = float(2.0 * stats.t.sf(abs(t_cam), df=df_cam))
-                else:
-                    t_cam = np.nan
-                    p_cam = 1.0
+                sp = np.sqrt(max((ss_fg + ss_bg) / max(df_cam, 1.0), 0.0))
+                se_cam = float(sp * np.sqrt(vif / n + 1.0 / n_bg))
+            if np.isfinite(se_cam) and se_cam > 0 and df_cam >= 1.0:
+                t_cam = (fg_mean - bg_mean) / se_cam
+                p_cam = float(2.0 * stats.t.sf(abs(t_cam), df=df_cam))
             else:
                 t_cam = np.nan
                 p_cam = 1.0
@@ -1041,13 +1100,13 @@ def program_mechanism(
     fdr[order] = np.clip(fdr_sorted, 0, 1)
     out["fdr"] = fdr
     out["significant"] = out["fdr"] < alpha
-    # Direction requires strict inequality; equal foreground/background mean support
-    # (a tie) is not evidence for either mechanism → "ns".
     diff = out["mean_support"] - out["bg_mean_support"]
+    maj_down_arr = out.pop("_maj_down").to_numpy(bool)
+    neg_label = np.where(maj_down_arr, "destabilization-driven", "stabilization-driven")
     out["direction"] = np.where(
         ~out["significant"] | (diff == 0),
         "ns",
-        np.where(diff > 0, "transcription-driven", "stabilization-driven"),
+        np.where(diff > 0, "transcription-driven", neg_label),
     )
     return out.sort_values("p_value").reset_index(drop=True)
 
@@ -1403,6 +1462,8 @@ def program_mechanism_sample_level(
     min_cells: int = 10,
     min_counts: int = 100,
     alpha: float = 0.05,
+    de: pd.DataFrame | None = None,
+    logfc_col: str = "logFC",
     gene_signs: Mapping[str, float] | pd.Series | None = None,
 ) -> pd.DataFrame:
     """Sample-level program mechanism test (immune to inter-gene correlation).
@@ -1464,16 +1525,25 @@ def program_mechanism_sample_level(
     # Per-sample, per-gene log2 contrast score
     C = (yU - float(midpoint) * yS) / np.log(2.0)
 
-    # Optional per-gene direction signs (+1 up, -1 down) so mixed-direction programs work
+    # Per-gene direction signs (+1 up, -1 down). Auto-populate from de[logfc_col] when
+    # provided; if neither gene_signs nor de is supplied, report numeric contrast only
+    # (direction="unspecified_direction") so down-regulated programs are never silently inverted.
     var_names = pd.Index(pb.var_names)
+    has_signs = False
     signs = np.ones(len(var_names), dtype=float)
     if gene_signs is not None:
         gs = pd.Series(gene_signs).reindex(var_names)
         signs = np.where(gs < 0, -1.0, 1.0)
+        has_signs = True
+    elif de is not None and logfc_col in de.columns:
+        gs = pd.to_numeric(de[logfc_col], errors="coerce").reindex(var_names)
+        signs = np.where(gs < 0, -1.0, 1.0)
+        has_signs = True
 
     rows: list[dict[str, Any]] = []
     for name, genes in gene_sets.items():
-        idx = var_names.get_indexer([str(g) for g in dict.fromkeys(genes)])
+        uniq_genes = [str(g) for g in dict.fromkeys(genes)]
+        idx = var_names.get_indexer(uniq_genes)
         idx = idx[idx >= 0]
         if idx.size < min_genes:
             continue
@@ -1482,6 +1552,7 @@ def program_mechanism_sample_level(
         sr = scores[r_mask]
         t_stat, p_val = stats.ttest_ind(st, sr, equal_var=False, nan_policy="omit")
         diff = float(np.nanmean(st) - np.nanmean(sr))
+        maj_down_sl = bool(has_signs and np.mean(signs[idx] < 0) > 0.5)
         rows.append(
             {
                 "program": name,
@@ -1493,6 +1564,7 @@ def program_mechanism_sample_level(
                 "delta_score": diff,
                 "t_stat": float(t_stat) if np.isfinite(t_stat) else np.nan,
                 "p_value": float(p_val) if np.isfinite(p_val) else np.nan,
+                "_maj_down": maj_down_sl,
             }
         )
 
@@ -1528,9 +1600,19 @@ def program_mechanism_sample_level(
         fdr[fin] = fdr_f
     out["fdr"] = fdr
     out["significant"] = out["fdr"] < alpha
-    out["direction"] = np.where(
-        ~out["significant"] | (out["delta_score"] == 0),
-        "ns",
-        np.where(out["delta_score"] > 0, "transcription-driven", "stabilization-driven"),
-    )
+    maj_down_sl_arr = out.pop("_maj_down").to_numpy(bool)
+    if has_signs:
+        neg_lab = np.where(maj_down_sl_arr, "destabilization-driven", "stabilization-driven")
+        out["direction"] = np.where(
+            ~out["significant"] | (out["delta_score"] == 0),
+            "ns",
+            np.where(out["delta_score"] > 0, "transcription-driven", neg_lab),
+        )
+    else:
+        logger.warning(
+            "program_mechanism_sample_level: neither gene_signs nor de= was provided; "
+            "omitting mechanism direction labels (direction='unspecified_direction') to "
+            "avoid inverting down-regulated programs."
+        )
+        out["direction"] = "unspecified_direction"
     return out.sort_values("p_value", na_position="last").reset_index(drop=True)

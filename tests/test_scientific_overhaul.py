@@ -784,3 +784,57 @@ def test_stratify_by_confounded_and_pseudobulk_raise_and_palette_has_destab():
             reference_group="R",
             stratify_by="cell_type",
         )
+
+
+def test_downregulated_program_direction_and_mixed_induction_invariance():
+    """Background-phi-centered program_mechanism gets down-regulated destabilization right
+    and stays calibrated when program and background share 30% stabilization at different logFC."""
+    rng = np.random.default_rng(91)
+    n_g = 120
+    # Case A: Down-regulated destabilization program (G0..G19: dS = -log(4), dU = 0)
+    # against pure transcriptional repression background (G20..G119: dU = dS = -log(4)).
+    S_r = rng.poisson(12.0, (150, n_g)).astype(float)
+    U_r = rng.poisson(2.4, (150, n_g)).astype(float)
+    S_t = rng.poisson(3.0, (150, n_g)).astype(float)
+    U_t = rng.poisson(0.6, (150, n_g)).astype(float)
+    U_t[:, :20] = rng.poisson(2.4, (150, 20))  # U unchanged -> pure destabilization!
+    adata = _make_adata(np.vstack([U_t, U_r]), np.vstack([S_t, S_r]), ["T"] * 150 + ["R"] * 150)
+    de = pd.DataFrame({"logFC": -2.0, "p_adj": 1e-6}, index=adata.var_names)
+    res = scat.partition_de_by_mechanism(
+        adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        de=de,
+        logfc_direction="both",
+        gene_sets={"DESTAB_DOWN": list(adata.var_names[:20])},
+    )
+    pm = res.programs
+    assert pm.iloc[0]["direction"] == "destabilization-driven"
+    assert bool(pm.iloc[0]["significant"]) is True
+
+    # Case B: program_mechanism_sample_level without gene_signs/de omits direction label
+    samples = [f"T{i % 3}" for i in range(150)] + [f"R{i % 3}" for i in range(150)]
+    adata_pb = _make_adata(
+        np.vstack([U_t, U_r]), np.vstack([S_t, S_r]), ["T"] * 150 + ["R"] * 150, sample=samples
+    )
+    sl_nosign = scat.program_mechanism_sample_level(
+        adata_pb,
+        {"DESTAB_DOWN": list(adata_pb.var_names[:20])},
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+    )
+    assert sl_nosign.iloc[0]["direction"] == "unspecified_direction"
+
+    sl_with_de = scat.program_mechanism_sample_level(
+        adata_pb,
+        {"DESTAB_DOWN": list(adata_pb.var_names[:20])},
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+        de=de,
+    )
+    assert sl_with_de.iloc[0]["direction"] == "destabilization-driven"

@@ -249,15 +249,6 @@ selection. `restrict_to_selected=True` intersects with the observed DE list
 (same universe as program figures); leave it `False` to use all finite-support
 members of the supplied gene set.
 
-**Locked GSE226488 illustration (S5, `restrict_to_selected` on the 803-gene
-DE list):** ARE ($n=16$) stays strongly stabilization-displaced after
-calibration (observed far negative; label-shuffle null is a modest structural
-offset; calibrated remains large). Primary NF-κB returns near the empirical
-zero after calibration (structural offset removed without erasing the ARE
-effect). That pair is the verification the Discussion requires of a correct
-offset correction. Report final null / calibrated figures from the production
-$n_{\mathrm{perm}}$ run (package default 200; manuscript uses a finer grid).
-
 ### Limitations
 
 Two limitations follow directly from the construction. First, residual magnitudes are data-adaptive within a run: use them for mechanism annotation and within-run visualization among DE-selected genes, not as a substitute DE discovery score or as absolute cross-run units. Optional residual permutation FDR (Step 4) calibrates residual magnitude under a conditional null; gene-list membership remains DE-defined. Program-level calibration removes a gene set’s structural offset under label exchangeability but still depends on capture regime and design (prefer `sample_col=` with sample-level or paired-donor permutation when biological replicates are available). Second, the replicate-aware guarantees above depend on the availability of biological replicates. When replicates are unavailable, scATrans provides cell-level backends (Supplementary Methods, Mode B), but the resulting p-values are subject to pseudoreplication and permutation at the cell level cannot correct it; such residual calibrations should be regarded as exploratory only.
@@ -307,7 +298,13 @@ Eq. 4 then follows unchanged with $\Delta_{g}^{M}$ in place of $\Delta_{g}$. **S
 
 ### S2. Optional reference-ratio estimators
 
-`gamma_method="auto"` (`None`) is the default: it uses **`empirical_bayes`** on the cell-level path (avoiding over-shrinkage when per-cell mean counts are much smaller than $\eta = 5$) and **`heuristic_shrink`** (Eq. 2) on the pseudobulk path. Note also that the per-gene uncertainty SE (`unspliced_excess_se`) is computed across observational units — on the cell-level path it reflects within-group cell sampling variance only and does **not** include inter-sample variation, so pseudobulk is preferred whenever biological replicates exist. Three explicit alternatives replace Eq. 2 only; Eqs. 3–5 are unaffected.
+`gamma_method="auto"` (`None`) defaults to **`empirical_bayes`** on both
+cell-level and pseudobulk paths (with count-scale $0.5\rho_0/0.5$ zero-count
+stabilization, avoiding both over-shrinkage on sparse cell means and asymmetric
+reference-only bias on pseudobulk). Note also that on the cell-level path the
+per-gene uncertainty SE reflects within-group cell sampling variance only and
+does **not** include inter-sample variation, so pseudobulk with limma-trend
+moderation is preferred whenever biological replicates exist. Three explicit alternatives replace Eq. 2 only; Eqs. 3–5 are unaffected.
 
 **(a)** `robust_median`**.** The shrinkage anchor $\rho_{0}$ is replaced by the median of the per-gene reference ratios, computed over expressed genes only:
 

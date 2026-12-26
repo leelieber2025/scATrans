@@ -779,6 +779,23 @@ def active_score(
         )
     else:
         logger.info("Performing differential expression analysis...")
+        if not is_pseudobulk and "spliced" in adata.layers and "unspliced" in adata.layers:
+            try:
+                sum_x = float(_matrix_sum_axis0(adata.X).sum())
+                sum_s = float(_matrix_sum_axis0(adata.layers["spliced"]).sum())
+                sum_u = float(_matrix_sum_axis0(adata.layers["unspliced"]).sum())
+                sum_su = sum_s + sum_u
+                if sum_su > 0 and (sum_u / sum_su) >= 0.15 and abs(sum_x - sum_su) / sum_su <= 0.05:
+                    logger.warning(
+                        "Cell-level DE is running on adata.X which appears to contain spliced + "
+                        "unspliced counts (unspliced=%.1f%%). Including intronic reads in DE "
+                        "dilutes logFC for post-transcriptional/stabilization genes; consider "
+                        "setting adata.X = adata.layers['spliced'].copy() before DE or using "
+                        "pseudobulk (pb_use_total_for_x=False).",
+                        100.0 * sum_u / sum_su,
+                    )
+            except Exception:
+                pass
         if use_memento_de:
             logger.info(
                 "Memento (Cell 2024 method-of-moments) selected as main DE backend. "
