@@ -152,8 +152,10 @@ def _apply_empirical_bayes_gamma(
     S_r = np.asarray(S_r, dtype=float).ravel()
 
     n_ref = max(1.0, float(n_ref))
-    ratio0 = float(eb_prior.get("global_ratio", np.exp(prior_mean)))
-    pc = max(float(eb_prior.get("pseudocount", _DEFAULT_PSEUDOCOUNT)), _EPS)
+    raw_ratio0 = eb_prior.get("global_ratio")
+    ratio0 = float(raw_ratio0) if raw_ratio0 is not None else float(np.exp(prior_mean))
+    raw_pc = eb_prior.get("pseudocount")
+    pc = max(float(raw_pc) if raw_pc is not None else _DEFAULT_PSEUDOCOUNT, _EPS)
     r_g = np.log((n_ref * U_r + pc * ratio0) / (n_ref * S_r + pc))
     sigma2 = 1.0 / (n_ref * U_r + c) + 1.0 / (n_ref * S_r + c)
     sigma2 = np.maximum(sigma2, 1e-12)
