@@ -1016,9 +1016,7 @@ def active_score(
         min_s_eff = int(min_spliced_counts)
 
     valid_expr = (
-        (total_us_raw >= min_total_counts)
-        & (total_u_raw >= min_u_eff)
-        & (total_s_raw >= min_s_eff)
+        (total_us_raw >= min_total_counts) & (total_u_raw >= min_u_eff) & (total_s_raw >= min_s_eff)
     )
 
     strata_arr: np.ndarray | None = None
@@ -1481,10 +1479,14 @@ def active_score(
                 X_features=X_features,
                 valid_feat=valid_feat,
                 velocity_layer_for_perm_uns=(
-                    uns_layer_raw if (is_pseudobulk and residual_scale == "log") else velocity_layer_for_perm_uns
+                    uns_layer_raw
+                    if (is_pseudobulk and residual_scale == "log")
+                    else velocity_layer_for_perm_uns
                 ),
                 velocity_layer_for_perm_spl=(
-                    spl_layer_raw if (is_pseudobulk and residual_scale == "log") else velocity_layer_for_perm_spl
+                    spl_layer_raw
+                    if (is_pseudobulk and residual_scale == "log")
+                    else velocity_layer_for_perm_spl
                 ),
                 residual_scale=residual_scale,
                 layer_size_factors=layer_size_factors,

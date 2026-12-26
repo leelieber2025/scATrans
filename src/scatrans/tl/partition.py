@@ -43,7 +43,6 @@ from .mechanism import (
     annotate_mechanism_class,
     program_mechanism,
     program_mechanism_induction_matched,
-    program_mechanism_sample_level,
 )
 from .nascent import (
     REPRO_COL,

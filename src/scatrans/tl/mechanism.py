@@ -367,9 +367,7 @@ def annotate_mechanism_class(
     # Use the log-scale mechanism contrast (dU - midpoint*dS) with Student-t / moderated-t
     # gating whenever available and no explicit residual_col override was requested.
     use_log_contrast = (
-        residual_col is None
-        and CONTRAST_COL in df.columns
-        and CONTRAST_SE_COL in df.columns
+        residual_col is None and CONTRAST_COL in df.columns and CONTRAST_SE_COL in df.columns
     )
 
     if flag_induction_confound is None:
@@ -746,19 +744,31 @@ def _estimate_inter_gene_cor(
             )
             if pb_full.n_obs >= 4:
                 if "unspliced" in pb_full.layers and "spliced" in pb_full.layers:
-                    full_u_totals = np.asarray(pb_full.layers["unspliced"].sum(axis=1), dtype=float).ravel()
-                    full_s_totals = np.asarray(pb_full.layers["spliced"].sum(axis=1), dtype=float).ravel()
+                    full_u_totals = np.asarray(
+                        pb_full.layers["unspliced"].sum(axis=1), dtype=float
+                    ).ravel()
+                    full_s_totals = np.asarray(
+                        pb_full.layers["spliced"].sum(axis=1), dtype=float
+                    ).ravel()
                 sub = pb_full[:, idx]
                 group_arr = pb_full.obs[groupby].map(_normalize_group_label).to_numpy()
             else:
                 if "unspliced" in sub_obs.layers and "spliced" in sub_obs.layers:
-                    full_u_totals = np.asarray(sub_obs.layers["unspliced"].sum(axis=1), dtype=float).ravel()
-                    full_s_totals = np.asarray(sub_obs.layers["spliced"].sum(axis=1), dtype=float).ravel()
+                    full_u_totals = np.asarray(
+                        sub_obs.layers["unspliced"].sum(axis=1), dtype=float
+                    ).ravel()
+                    full_s_totals = np.asarray(
+                        sub_obs.layers["spliced"].sum(axis=1), dtype=float
+                    ).ravel()
                 sub = sub_obs[:, idx]
         except Exception:
             if "unspliced" in sub_obs.layers and "spliced" in sub_obs.layers:
-                full_u_totals = np.asarray(sub_obs.layers["unspliced"].sum(axis=1), dtype=float).ravel()
-                full_s_totals = np.asarray(sub_obs.layers["spliced"].sum(axis=1), dtype=float).ravel()
+                full_u_totals = np.asarray(
+                    sub_obs.layers["unspliced"].sum(axis=1), dtype=float
+                ).ravel()
+                full_s_totals = np.asarray(
+                    sub_obs.layers["spliced"].sum(axis=1), dtype=float
+                ).ravel()
             sub = sub_obs[:, idx]
     else:
         if "unspliced" in sub_obs.layers and "spliced" in sub_obs.layers:
@@ -772,10 +782,20 @@ def _estimate_inter_gene_cor(
         U_arr = np.asarray(U.toarray() if sparse.issparse(U) else U, dtype=float)
         S_arr = np.asarray(S.toarray() if sparse.issparse(S) else S, dtype=float)
         if full_u_totals is not None and np.any(full_u_totals > 0):
-            u_fac = np.where(full_u_totals > 0, float(np.median(full_u_totals[full_u_totals > 0])) / np.maximum(full_u_totals, 1e-12), 1.0)
+            u_fac = np.where(
+                full_u_totals > 0,
+                float(np.median(full_u_totals[full_u_totals > 0]))
+                / np.maximum(full_u_totals, 1e-12),
+                1.0,
+            )
             U_arr = U_arr * u_fac[:, None]
         if full_s_totals is not None and np.any(full_s_totals > 0):
-            s_fac = np.where(full_s_totals > 0, float(np.median(full_s_totals[full_s_totals > 0])) / np.maximum(full_s_totals, 1e-12), 1.0)
+            s_fac = np.where(
+                full_s_totals > 0,
+                float(np.median(full_s_totals[full_s_totals > 0]))
+                / np.maximum(full_s_totals, 1e-12),
+                1.0,
+            )
             S_arr = S_arr * s_fac[:, None]
         X = np.log(np.maximum(U_arr, 0.0) + 0.5) - float(midpoint) * np.log(
             np.maximum(S_arr, 0.0) + 0.5
@@ -891,7 +911,13 @@ def program_mechanism(
         if support_col not in df.columns:
             raise KeyError(f"support_col={support_col!r} not in results columns")
         support = pd.to_numeric(df[support_col], errors="coerce").to_numpy(float)
-    elif has_du_ds and SUPPORT_COL in df.columns and CONTRAST_COL in df.columns:
+    elif (
+        has_du_ds
+        and du_ser is not None
+        and ds_ser is not None
+        and SUPPORT_COL in df.columns
+        and CONTRAST_COL in df.columns
+    ):
         # On log-contrast tables, dU - 0.5*dS scales with induction magnitude (pure
         # transcription with larger fold change looks "more transcriptional" than a
         # weaker pure-transcription background). Use the induction-invariant log2 EISA
@@ -1246,7 +1272,9 @@ def program_mechanism_induction_matched(
                     se_prog = se_prog * float(np.sqrt(vif))
                     dof_reg = max(int(len(uni) - X.shape[1]), 1)
                     if np.isfinite(se_prog) and se_prog > 0:
-                        p_prog = float(2.0 * stats.t.sf(abs(float(beta[prog_idx]) / se_prog), df=dof_reg))
+                        p_prog = float(
+                            2.0 * stats.t.sf(abs(float(beta[prog_idx]) / se_prog), df=dof_reg)
+                        )
                     row["inter_gene_cor"] = float(rho)
                     row["vif"] = float(vif)
                 row["regression_beta"] = float(beta[prog_idx])
@@ -1299,7 +1327,9 @@ def program_mechanism_induction_matched(
             if both_fin:
                 reg_sig = reg_p < 0.05
                 nn_sig = nn_p < 0.05
-                same_dir = (row.get("regression_beta", 0.0) * row.get("nearest_median_delta", 0.0)) >= 0
+                same_dir = (
+                    row.get("regression_beta", 0.0) * row.get("nearest_median_delta", 0.0)
+                ) >= 0
                 concordant = (reg_sig == nn_sig) and same_dir
                 row["methods_concordant"] = bool(concordant)
                 if not concordant:

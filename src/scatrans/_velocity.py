@@ -511,11 +511,15 @@ def _compute_moments_velocity_delta(
             )
             scv.pp.moments(sub, n_pcs=npcs_g, n_neighbors=nn_g)
             Mu_full[grp_mask] = np.asarray(
-                sub.layers["Mu"].toarray() if sparse.issparse(sub.layers["Mu"]) else sub.layers["Mu"],
+                sub.layers["Mu"].toarray()
+                if sparse.issparse(sub.layers["Mu"])
+                else sub.layers["Mu"],
                 dtype=np.float32,
             )
             Ms_full[grp_mask] = np.asarray(
-                sub.layers["Ms"].toarray() if sparse.issparse(sub.layers["Ms"]) else sub.layers["Ms"],
+                sub.layers["Ms"].toarray()
+                if sparse.issparse(sub.layers["Ms"])
+                else sub.layers["Ms"],
                 dtype=np.float32,
             )
 
@@ -744,7 +748,11 @@ def _compute_log_us_contrast(
 
     if strata is not None:
         strata_arr = np.asarray(strata, dtype=object)
-        uniq_strata = [s for s in dict.fromkeys(strata_arr) if s is not None and not (isinstance(s, float) and np.isnan(s))]
+        uniq_strata = [
+            s
+            for s in dict.fromkeys(strata_arr)
+            if s is not None and not (isinstance(s, float) and np.isnan(s))
+        ]
         stratum_results = []
         for s_val in uniq_strata:
             sm = strata_arr == s_val
@@ -798,16 +806,32 @@ def _compute_log_us_contrast(
             dS_comb = (c_comb - R_comb) / denom_m if abs(denom_m) > 1e-8 else np.zeros(n_genes)
             dU_comb = R_comb + dS_comb
             df_comb = float(
-                np.nansum([float(r["mechanism_contrast_df"]) for r in stratum_results if np.isfinite(r["mechanism_contrast_df"])])
+                np.nansum(
+                    [
+                        float(r["mechanism_contrast_df"])
+                        for r in stratum_results
+                        if np.isfinite(r["mechanism_contrast_df"])
+                    ]
+                )
             )
             if not np.isfinite(df_comb) or df_comb <= 0:
                 df_comb = float(max(n_t + n_r - 2 * len(stratum_results), 1))
             with np.errstate(divide="ignore", invalid="ignore"):
-                phi_comb = np.where(np.isfinite(dS_comb) & (np.abs(dS_comb) >= 0.1), dU_comb / dS_comb, np.nan)
-                t_R_comb = np.where(np.isfinite(se_R_comb) & (se_R_comb > 0), R_comb / se_R_comb, np.nan)
-                t_c_comb = np.where(np.isfinite(se_c_comb) & (se_c_comb > 0), c_comb / se_c_comb, np.nan)
-            pval_R = np.where(np.isfinite(t_R_comb), 2.0 * stats.t.sf(np.abs(t_R_comb), df=df_comb), np.nan)
-            pval_c = np.where(np.isfinite(t_c_comb), 2.0 * stats.t.sf(np.abs(t_c_comb), df=df_comb), np.nan)
+                phi_comb = np.where(
+                    np.isfinite(dS_comb) & (np.abs(dS_comb) >= 0.1), dU_comb / dS_comb, np.nan
+                )
+                t_R_comb = np.where(
+                    np.isfinite(se_R_comb) & (se_R_comb > 0), R_comb / se_R_comb, np.nan
+                )
+                t_c_comb = np.where(
+                    np.isfinite(se_c_comb) & (se_c_comb > 0), c_comb / se_c_comb, np.nan
+                )
+            pval_R = np.where(
+                np.isfinite(t_R_comb), 2.0 * stats.t.sf(np.abs(t_R_comb), df=df_comb), np.nan
+            )
+            pval_c = np.where(
+                np.isfinite(t_c_comb), 2.0 * stats.t.sf(np.abs(t_c_comb), df=df_comb), np.nan
+            )
             return {
                 "delta_u": np.nan_to_num(dU_comb, nan=0.0),
                 "delta_s": np.nan_to_num(dS_comb, nan=0.0),
@@ -1014,8 +1038,12 @@ def _compute_log_us_contrast(
         R = dU - dS
         contrast = dU - float(midpoint) * dS
 
-        _, var_Ut, var_St, cov_USt = _group_us_second_moments(uns_layer, spl_layer, t_mask, U_t, S_t)
-        _, var_Ur, var_Sr, cov_USr = _group_us_second_moments(uns_layer, spl_layer, r_mask, U_r, S_r)
+        _, var_Ut, var_St, cov_USt = _group_us_second_moments(
+            uns_layer, spl_layer, t_mask, U_t, S_t
+        )
+        _, var_Ur, var_Sr, cov_USr = _group_us_second_moments(
+            uns_layer, spl_layer, r_mask, U_r, S_r
+        )
 
         def _cell_se(a: float, b: float) -> np.ndarray:
             v = np.zeros(n_genes, dtype=float)

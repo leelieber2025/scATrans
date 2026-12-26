@@ -14,7 +14,6 @@ from scatrans._velocity import (
     _compute_log_us_contrast,
     _compute_velocity_delta,
     _estimate_eb_prior_from_reference,
-    _limma_squeeze_var,
 )
 
 
@@ -61,9 +60,7 @@ def test_eb_and_raw_gamma_no_explosion_when_S_zero():
     S_mat = np.tile(S_r, (20, 1))
     t_mask = np.array([True] * 10 + [False] * 10)
     r_mask = ~t_mask
-    _, _, gamma_raw, _ = _compute_velocity_delta(
-        U_mat, S_mat, t_mask, r_mask, gamma_method="raw"
-    )
+    _, _, gamma_raw, _ = _compute_velocity_delta(U_mat, S_mat, t_mask, r_mask, gamma_method="raw")
     assert np.all(np.isfinite(gamma_raw))
     assert gamma_raw[0] < 50.0
 
@@ -94,7 +91,9 @@ def test_log_contrast_zero_bias_low_count_pure_transcription():
     res = _compute_log_us_contrast(U, S, t_mask, ~t_mask, layer_size_factors=True)
 
     mean_log2_R = float(np.mean(res["log_us_ratio"][:40]) / np.log(2.0))
-    assert abs(mean_log2_R) < 0.15, f"Expected ~0 log2 R for pure transcription, got {mean_log2_R:.3f}"
+    assert abs(mean_log2_R) < 0.15, (
+        f"Expected ~0 log2 R for pure transcription, got {mean_log2_R:.3f}"
+    )
     # Mechanism contrast (dU - 0.5*dS) must be strongly positive
     assert float(np.mean(res["mechanism_contrast"][:40])) > 0.5
 
@@ -155,26 +154,34 @@ def test_log_scale_abundance_invariance():
     rng = np.random.default_rng(11)
     n_t, n_r = 200, 200
     # 20 low-abundance and 20 high-abundance genes, all 3x stabilized + 60 null background
-    S_r = np.hstack([
-        rng.poisson(1.0, (n_r, 20)),
-        rng.poisson(20.0, (n_r, 20)),
-        rng.poisson(3.0, (n_r, 60)),
-    ]).astype(float)
-    U_r = np.hstack([
-        rng.poisson(0.2, (n_r, 20)),
-        rng.poisson(4.0, (n_r, 20)),
-        rng.poisson(0.6, (n_r, 60)),
-    ]).astype(float)
-    S_t = np.hstack([
-        rng.poisson(3.0, (n_t, 20)),
-        rng.poisson(60.0, (n_t, 20)),
-        rng.poisson(3.0, (n_t, 60)),
-    ]).astype(float)
-    U_t = np.hstack([
-        rng.poisson(0.2, (n_t, 20)),
-        rng.poisson(4.0, (n_t, 20)),
-        rng.poisson(0.6, (n_t, 60)),
-    ]).astype(float)
+    S_r = np.hstack(
+        [
+            rng.poisson(1.0, (n_r, 20)),
+            rng.poisson(20.0, (n_r, 20)),
+            rng.poisson(3.0, (n_r, 60)),
+        ]
+    ).astype(float)
+    U_r = np.hstack(
+        [
+            rng.poisson(0.2, (n_r, 20)),
+            rng.poisson(4.0, (n_r, 20)),
+            rng.poisson(0.6, (n_r, 60)),
+        ]
+    ).astype(float)
+    S_t = np.hstack(
+        [
+            rng.poisson(3.0, (n_t, 20)),
+            rng.poisson(60.0, (n_t, 20)),
+            rng.poisson(3.0, (n_t, 60)),
+        ]
+    ).astype(float)
+    U_t = np.hstack(
+        [
+            rng.poisson(0.2, (n_t, 20)),
+            rng.poisson(4.0, (n_t, 20)),
+            rng.poisson(0.6, (n_t, 60)),
+        ]
+    ).astype(float)
 
     adata = _make_adata(np.vstack([U_t, U_r]), np.vstack([S_t, S_r]), ["T"] * n_t + ["R"] * n_r)
     de = pd.DataFrame({"logFC": 1.5, "p_adj": 1e-6}, index=adata.var_names)
@@ -211,7 +218,9 @@ def test_layer_size_factors_and_regime_group_imbalance():
     )
     cls = res.gene_table["mechanism_class"]
     hard_rate = float(cls.isin(["transcription-driven", "stabilization-driven"]).mean())
-    assert hard_rate < 0.08, f"False hard label rate inflated under U-fraction shift: {hard_rate:.3f}"
+    assert hard_rate < 0.08, (
+        f"False hard label rate inflated under U-fraction shift: {hard_rate:.3f}"
+    )
 
 
 def test_regime_diagnosis_excludes_unrelated_third_group():
@@ -282,7 +291,12 @@ def test_pseudobulk_empirical_bayes_default_and_moderated_t():
     adata = _make_adata(np.vstack(U_list), np.vstack(S_list), conds, sample=samples)
     de = pd.DataFrame({"logFC": 1.0, "p_adj": 1e-4}, index=adata.var_names)
     res = scat.partition_de_by_mechanism(
-        adata, groupby="condition", target_group="T", reference_group="R", sample_col="sample", de=de
+        adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+        de=de,
     )
     assert res.meta["gamma_method"] == "empirical_bayes"
     vel_diag = res.adata.uns["scatrans"]["diagnostics"]["velocity"]
@@ -310,9 +324,7 @@ def test_camera_vif_and_sample_level_program_test():
             U_list.append(rng.poisson(u_rate, size=(20, n_g)))
 
     adata = _make_adata(np.vstack(U_list), np.vstack(S_list), conds, sample=samples)
-    df = pd.DataFrame(
-        {"transcription_support": rng.normal(0.0, 1.0, n_g)}, index=adata.var_names
-    )
+    df = pd.DataFrame({"transcription_support": rng.normal(0.0, 1.0, n_g)}, index=adata.var_names)
     prog_genes = list(adata.var_names[:16])
     pm = scat.program_mechanism(
         df,
@@ -380,7 +392,9 @@ def test_kb_python_mature_plus_ambiguous():
     nascent = rng.poisson(0.6, (n_obs, n_g)).astype(float)
     a = ad.AnnData(
         X=sparse.csr_matrix((mature + ambig).astype(np.float32)),
-        obs=pd.DataFrame({"condition": ["T"] * 30 + ["R"] * 30}, index=[f"c{i}" for i in range(n_obs)]),
+        obs=pd.DataFrame(
+            {"condition": ["T"] * 30 + ["R"] * 30}, index=[f"c{i}" for i in range(n_obs)]
+        ),
         var=pd.DataFrame(index=[f"G{i}" for i in range(n_g)]),
     )
     a.layers["mature"] = sparse.csr_matrix(mature.astype(np.float32))
@@ -410,18 +424,22 @@ def test_stratify_by_removes_cell_composition_confound():
     u_A = s_A * 0.08
     u_B = s_B * 0.35
 
-    U = np.vstack([
-        rng.poisson(u_A, (n_tA, n_g)),
-        rng.poisson(u_B, (n_tB, n_g)),
-        rng.poisson(u_A, (n_rA, n_g)),
-        rng.poisson(u_B, (n_rB, n_g)),
-    ]).astype(float)
-    S = np.vstack([
-        rng.poisson(s_A, (n_tA, n_g)),
-        rng.poisson(s_B, (n_tB, n_g)),
-        rng.poisson(s_A, (n_rA, n_g)),
-        rng.poisson(s_B, (n_rB, n_g)),
-    ]).astype(float)
+    U = np.vstack(
+        [
+            rng.poisson(u_A, (n_tA, n_g)),
+            rng.poisson(u_B, (n_tB, n_g)),
+            rng.poisson(u_A, (n_rA, n_g)),
+            rng.poisson(u_B, (n_rB, n_g)),
+        ]
+    ).astype(float)
+    S = np.vstack(
+        [
+            rng.poisson(s_A, (n_tA, n_g)),
+            rng.poisson(s_B, (n_tB, n_g)),
+            rng.poisson(s_A, (n_rA, n_g)),
+            rng.poisson(s_B, (n_rB, n_g)),
+        ]
+    ).astype(float)
     cond = ["T"] * (n_tA + n_tB) + ["R"] * (n_rA + n_rB)
     ctype = ["A"] * n_tA + ["B"] * n_tB + ["A"] * n_rA + ["B"] * n_rB
     adata = _make_adata(U, S, cond, cell_type=ctype)
@@ -512,8 +530,12 @@ def test_count_depth_reliability_drops_at_low_depth():
 
     a_hi = _make_adata(U_hi, S_hi, ["T"] * 100 + ["R"] * 100)
     a_lo = _make_adata(U_lo, S_lo, ["T"] * 100 + ["R"] * 100)
-    d_hi = scat.qc.regime_diagnosis(a_hi, groupby="condition", target_group="T", reference_group="R")
-    d_lo = scat.qc.regime_diagnosis(a_lo, groupby="condition", target_group="T", reference_group="R")
+    d_hi = scat.qc.regime_diagnosis(
+        a_hi, groupby="condition", target_group="T", reference_group="R"
+    )
+    d_lo = scat.qc.regime_diagnosis(
+        a_lo, groupby="condition", target_group="T", reference_group="R"
+    )
     assert d_hi["reliability"] == 1.0
     assert d_lo["reliability"] < 0.4
 
@@ -540,17 +562,36 @@ def test_paired_replicates_reduces_se_under_donor_intron_variance():
     de = pd.DataFrame({"logFC": 1.3, "p_adj": 1e-4}, index=adata.var_names)
 
     res_unpaired = scat.partition_de_by_mechanism(
-        adata, groupby="condition", target_group="T", reference_group="R",
-        sample_col="sample", paired_replicates=False, de=de,
+        adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+        paired_replicates=False,
+        de=de,
     )
     res_paired = scat.partition_de_by_mechanism(
-        adata, groupby="condition", target_group="T", reference_group="R",
-        sample_col="sample", paired_replicates=True, de=de,
+        adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+        paired_replicates=True,
+        de=de,
     )
-    se_unp = float(res_unpaired.gene_table["mechanism_contrast_se"].reindex(adata.var_names[:20]).median())
-    se_p = float(res_paired.gene_table["mechanism_contrast_se"].reindex(adata.var_names[:20]).median())
-    assert se_p < se_unp * 0.7, f"Paired SE ({se_p:.3f}) should be much smaller than unpaired ({se_unp:.3f})"
-    assert res_paired.adata.uns["scatrans"]["diagnostics"]["velocity"]["log_contrast"]["paired"] is True
+    se_unp = float(
+        res_unpaired.gene_table["mechanism_contrast_se"].reindex(adata.var_names[:20]).median()
+    )
+    se_p = float(
+        res_paired.gene_table["mechanism_contrast_se"].reindex(adata.var_names[:20]).median()
+    )
+    assert se_p < se_unp * 0.7, (
+        f"Paired SE ({se_p:.3f}) should be much smaller than unpaired ({se_unp:.3f})"
+    )
+    assert (
+        res_paired.adata.uns["scatrans"]["diagnostics"]["velocity"]["log_contrast"]["paired"]
+        is True
+    )
 
 
 def test_program_mechanism_bootstrap_ci_and_sample_size_invariance():
@@ -567,14 +608,20 @@ def test_program_mechanism_bootstrap_ci_and_sample_size_invariance():
         S_t[:, :20] = rng.poisson(9.0, (n_per_grp, 20))
         U_t[:, :20] = rng.poisson(1.8, (n_per_grp, 20))
         S_t[:, 20:40] = rng.poisson(9.0, (n_per_grp, 20))
-        adata = _make_adata(np.vstack([U_t, U_r]), np.vstack([S_t, S_r]), ["T"] * n_per_grp + ["R"] * n_per_grp)
+        adata = _make_adata(
+            np.vstack([U_t, U_r]), np.vstack([S_t, S_r]), ["T"] * n_per_grp + ["R"] * n_per_grp
+        )
         de = pd.DataFrame({"logFC": 1.5, "p_adj": 1e-6}, index=adata.var_names)
         res = scat.partition_de_by_mechanism(
             adata, groupby="condition", target_group="T", reference_group="R", de=de
         )
-        meds.append(float(res.gene_table["transcription_support"].reindex(adata.var_names[20:40]).median()))
+        meds.append(
+            float(res.gene_table["transcription_support"].reindex(adata.var_names[20:40]).median())
+        )
     # Support at 60 vs 300 cells must stay at the same log2 effect size (~ -0.79), NOT scale with sqrt(n)
-    assert abs(meds[0] - meds[1]) < 0.25, f"Support scaled with cell count: 60={meds[0]:.2f}, 300={meds[1]:.2f}"
+    assert abs(meds[0] - meds[1]) < 0.25, (
+        f"Support scaled with cell count: 60={meds[0]:.2f}, 300={meds[1]:.2f}"
+    )
 
     boot = scat.program_mechanism_bootstrap(
         adata,
@@ -643,7 +690,12 @@ def test_limma_trend_uniform_across_abundance_bins():
     adata = _make_adata(np.vstack(U_list), np.vstack(S_list), conds, sample=samples)
     de = pd.DataFrame({"logFC": 1.0, "p_adj": 1e-4}, index=adata.var_names)
     res = scat.partition_de_by_mechanism(
-        adata, groupby="condition", target_group="T", reference_group="R", sample_col="sample", de=de
+        adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+        de=de,
     )
     gt = res.gene_table.reindex(adata.var_names)
     p = gt["mechanism_contrast_pval"].to_numpy(float)
@@ -676,7 +728,9 @@ def test_camera_vif_depth_normalized_under_null():
         reference_group="R",
         sample_col="sample",
     )
-    assert pm.iloc[0]["vif"] < 2.0, f"Depth variation inflated CAMERA VIF to {pm.iloc[0]['vif']:.2f}"
+    assert pm.iloc[0]["vif"] < 2.0, (
+        f"Depth variation inflated CAMERA VIF to {pm.iloc[0]['vif']:.2f}"
+    )
 
 
 def test_program_mechanism_induction_invariant_and_reports_filtered():
@@ -730,6 +784,3 @@ def test_stratify_by_confounded_and_pseudobulk_raise_and_palette_has_destab():
             reference_group="R",
             stratify_by="cell_type",
         )
-
-
-

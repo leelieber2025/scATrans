@@ -497,7 +497,13 @@ def program_mechanism_permutation_calibrated(
     # sample_col on the working copy so permuted replicates never collide and merge
     # (which would drop n_samples < 3 and silently switch pseudobulk -> cell-level).
     work_adata = adata
-    if permute_unit_eff == "sample" and sample_col is not None and unit_ids is not None and unit_ids is not samples:
+    if (
+        permute_unit_eff == "sample"
+        and sample_col is not None
+        and samples is not None
+        and unit_ids is not None
+        and unit_ids is not samples
+    ):
         work_adata = adata.copy()
         work_adata.obs[sample_col] = pd.Series(
             [str(u) if u is not None else str(s) for u, s in zip(unit_ids, samples)],

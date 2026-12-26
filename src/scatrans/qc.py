@@ -239,7 +239,11 @@ def regime_diagnosis(
 
     if obs is not None and sample_col is not None and sample_col in obs.columns:
         samples = obs[sample_col].to_numpy()
-        active_mask = contrast_mask if (contrast_mask is not None and np.any(contrast_mask)) else np.ones(len(samples), dtype=bool)
+        active_mask = (
+            contrast_mask
+            if (contrast_mask is not None and np.any(contrast_mask))
+            else np.ones(len(samples), dtype=bool)
+        )
         s_fracs: dict[str, float] = {}
         for s_val in np.unique(samples[active_mask & ~pd.isna(samples)]):
             sf = _unspliced_fraction_for_mask(S, U, active_mask & (samples == s_val))
