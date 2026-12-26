@@ -167,7 +167,7 @@ _QUALITATIVE_PALETTES: dict[str, list[str]] = {
     ],
     # scATrans domain: down / ns / up (volcano categories)
     "volcano": ["#5189BB", GRAY, RED],
-    "mechanism": ["#D55E00", "#0072B2", "#AEB4BC", "#882255", "#DCE0E5"],
+    "mechanism": ["#D55E00", "#0072B2", "#009E73", "#AEB4BC", "#882255", "#DCE0E5"],
     # High-capacity single-cell palettes (Scanpy vega_20_scanpy & zeileis_28,
     # plus OmicVerse-style 28-color multi-omics categorical palette)
     "scanpy_20": [
@@ -261,8 +261,9 @@ _QUALITATIVE_PALETTES: dict[str, list[str]] = {
 # same label always gets the same color across figures, independent of which
 # subset of labels is present or what order they appear in the data.
 MECHANISM_CLASS_COLORS: dict[str, str] = {
-    "transcription-driven": "#D55E00",  # Okabe-Ito vermilion (positive U/S residual pole)
-    "stabilization-driven": "#0072B2",  # Okabe-Ito blue (negative U/S residual pole)
+    "transcription-driven": "#D55E00",  # Okabe-Ito vermilion (positive U/S contrast pole)
+    "stabilization-driven": "#0072B2",  # Okabe-Ito blue (post-transcriptional up pole)
+    "destabilization-driven": "#009E73",  # Okabe-Ito bluish-green (post-transcriptional down pole)
     "ambiguous": "#AEB4BC",  # neutral medium-light gray (recedes into background)
     "unclassified_down": "#882255",  # Tol wine (stays apart from blue/vermilion under CVD)
     "unknown": "#DCE0E5",  # pale gray (unexpressed / missing)

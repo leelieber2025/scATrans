@@ -521,13 +521,15 @@ def program_mechanism_permutation_calibrated(
         selected_index = set(sel.index)
 
     programs: dict[str, list[str]] = {}
+    program_filtered: dict[str, tuple[int, list[str]]] = {}
     for name, genes in gene_sets.items():
-        present = [g for g in dict.fromkeys(genes) if g in observed.index]
-        present = [g for g in present if np.isfinite(observed.get(g, np.nan))]
+        in_table = [g for g in dict.fromkeys(genes) if g in observed.index]
+        present = [g for g in in_table if np.isfinite(observed.get(g, np.nan))]
         if selected_index is not None:
             present = [g for g in present if g in selected_index]
         if len(present) >= min_genes:
             programs[name] = present
+            program_filtered[name] = (len(in_table), [g for g in in_table if g not in present])
         else:
             logger.warning(
                 "program %s skipped: %d genes with finite support (< min_genes=%d)",
@@ -624,10 +626,14 @@ def program_mechanism_permutation_calibrated(
         # two-sided empirical p, centered on the null mean; Phipson and Smyth (2010)
         b = int(np.sum(np.abs(arr - m) >= abs(calibrated)))
         z = calibrated / s if (np.isfinite(s) and s > 0) else np.nan
+        n_in, filt_list = program_filtered.get(k, (len(v), []))
         rows.append(
             {
                 "program": k,
                 "n_genes": len(v),
+                "n_genes_input": n_in,
+                "n_genes_filtered": len(filt_list),
+                "filtered_genes": ",".join(filt_list[:20]),
                 "observed_mean": o,
                 "null_mean": m,
                 "null_sd": s,
@@ -769,6 +775,14 @@ def program_mechanism_bootstrap(
                     paired_donor_cells.append((np.asarray(t_map[d]), np.asarray(r_map[d])))
             if len(paired_donor_cells) >= 2:
                 boot_unit = "paired_sample"
+                if len(paired_donor_cells) < 8:
+                    warn_msg = (
+                        f"program_mechanism_bootstrap with {len(paired_donor_cells)} paired donors "
+                        "can yield anti-conservative p-values (<8 replicates); prefer "
+                        "program_mechanism_sample_level for small-sample inference."
+                    )
+                    logger.warning("%s", warn_msg)
+                    warnings.warn(warn_msg, UserWarning, stacklevel=2)
         if boot_unit != "paired_sample":
             t_map2: dict[Any, list[int]] = {}
             r_map2: dict[Any, list[int]] = {}
@@ -780,6 +794,15 @@ def program_mechanism_bootstrap(
             r_sample_cells = [np.asarray(v) for v in r_map2.values() if v]
             if len(t_sample_cells) >= 2 and len(r_sample_cells) >= 2:
                 boot_unit = "sample"
+                if min(len(t_sample_cells), len(r_sample_cells)) < 8:
+                    warn_msg = (
+                        f"program_mechanism_bootstrap with {len(t_sample_cells)} vs "
+                        f"{len(r_sample_cells)} samples can yield anti-conservative p-values "
+                        "(<8 replicates per group); prefer program_mechanism_sample_level "
+                        "for small-sample inference."
+                    )
+                    logger.warning("%s", warn_msg)
+                    warnings.warn(warn_msg, UserWarning, stacklevel=2)
 
     rng = np.random.default_rng(random_state)
     boot_vals: dict[str, list[float]] = {k: [] for k in programs}

@@ -595,13 +595,16 @@ def _limma_squeeze_var(
     s2: np.ndarray,
     df: float,
     valid_mask: np.ndarray | None = None,
+    covariate: np.ndarray | None = None,
 ) -> tuple[np.ndarray, float, float, float]:
-    """Limma-style empirical Bayes variance moderation (Smyth 2004, ``fitFDist`` + ``squeezeVar``).
+    """Limma-trend empirical Bayes variance moderation (Smyth 2004; Phipson et al. 2016).
 
     Shrinks per-gene sample variances ``s2`` (with residual degrees of freedom ``df``)
-    toward a data-driven prior variance ``s0_sq`` with prior degrees of freedom ``d0``.
+    toward an abundance-dependent prior variance ``s0_sq(x_g)`` (when ``covariate`` is
+    provided, e.g. ``log1p(min(U_tot, S_tot))``) or a constant prior variance ``s0_sq``,
+    with prior degrees of freedom ``d0``.
 
-    Returns ``(s2_post, d0, s0_sq, df_total)``.
+    Returns ``(s2_post, d0, median_s0_sq, df_total)``.
     """
     s2 = np.asarray(s2, dtype=float)
     if not np.isfinite(df) or df <= 0.0:
@@ -616,37 +619,77 @@ def _limma_squeeze_var(
 
     z = np.log(s2_valid)
     e = z - float(special.digamma(0.5 * df)) + np.log(0.5 * df)
-    # Trim extreme 5% tails for robustness against outlier genes (limma robust=TRUE spirit)
-    if e.size >= 20:
-        lo, hi = np.quantile(e, [0.05, 0.95])
-        e_fit = e[(e >= lo) & (e <= hi)]
-        if e_fit.size < 5:
-            e_fit = e
-    else:
-        e_fit = e
 
-    emean = float(np.mean(e_fit))
-    evar = float(np.var(e_fit, ddof=1)) if e_fit.size > 1 else 0.0
+    use_trend = False
+    trend_all = np.zeros_like(s2, dtype=float)
+    e_resid = e
+
+    if covariate is not None:
+        cov_all = np.asarray(covariate, dtype=float).ravel()
+        cov_valid = cov_all[use]
+        cov_fin = np.isfinite(cov_valid)
+        if int(cov_fin.sum()) >= 15 and float(np.std(cov_valid[cov_fin])) > 1e-6:
+            x_fit = cov_valid[cov_fin]
+            s2_fit = s2_valid[cov_fin]
+            e_fit = e[cov_fin]
+            # Mild 99th-percentile winsorization on s2 to protect against single-gene outliers
+            # while keeping E[s2] unbiased for discrete low-count Poisson/NB variances.
+            s2_cap = float(np.quantile(s2_fit, 0.99))
+            s2_win = np.minimum(s2_fit, s2_cap)
+            x_med = float(np.median(x_fit))
+            x_sd = float(np.std(x_fit)) + 1e-9
+            cov_clean = np.where(np.isfinite(cov_all), cov_all, x_med)
+            bw = max(0.35, 0.45 * x_sd)
+            x_min_f, x_max_f = float(np.min(x_fit)), float(np.max(x_fit))
+            grid_x = np.linspace(x_min_f, x_max_f, 64)
+            diff = (grid_x[:, None] - x_fit[None, :]) / bw
+            w_mat = np.exp(-0.5 * np.minimum(diff * diff, 100.0))
+            w_sum = w_mat.sum(axis=1)
+            grid_s2 = np.where(
+                w_sum > 1e-12,
+                (w_mat @ s2_win) / np.maximum(w_sum, 1e-12),
+                float(np.mean(s2_win)),
+            )
+            grid_log_s2 = np.log(np.maximum(grid_s2, 1e-12))
+            trend_all = np.interp(cov_clean, grid_x, grid_log_s2)
+            trend_fit = np.interp(x_fit, grid_x, grid_log_s2)
+            e_resid = e_fit - trend_fit
+            use_trend = True
+
+    if not use_trend:
+        if e.size >= 20:
+            lo, hi = np.quantile(e, [0.05, 0.95])
+            e_fit = e[(e >= lo) & (e <= hi)]
+            if e_fit.size < 5:
+                e_fit = e
+        else:
+            e_fit = e
+        emean = float(np.mean(e_fit))
+        trend_all = np.full_like(s2, emean, dtype=float)
+        e_resid = e_fit - emean
+
+    evar = float(np.var(e_resid, ddof=1)) if e_resid.size > 1 else 0.0
     tri_df = float(special.polygamma(1, 0.5 * df))
     evar_prior = evar - tri_df
 
     if evar_prior <= 1e-8:
         d0 = float("inf")
-        s0_sq = float(np.exp(emean))
-        s2_post = np.where(np.isfinite(s2), s0_sq, np.nan)
+        s0_sq_vec = np.exp(trend_all)
+        s2_post = np.where(np.isfinite(s2), s0_sq_vec, np.nan)
         df_total = float("inf")
     else:
         d0 = 2.0 * _inv_trigamma(evar_prior)
         d0 = float(np.clip(d0, 1e-4, 1e6))
-        s0_sq = float(np.exp(emean + float(special.digamma(0.5 * d0)) - np.log(0.5 * d0)))
+        s0_sq_vec = np.exp(trend_all + float(special.digamma(0.5 * d0)) - np.log(0.5 * d0))
         s2_post = np.where(
             np.isfinite(s2),
-            (d0 * s0_sq + df * np.maximum(s2, 0.0)) / (d0 + df),
+            (d0 * s0_sq_vec + df * np.maximum(s2, 0.0)) / (d0 + df),
             np.nan,
         )
         df_total = float(d0 + df)
 
-    return s2_post, d0, s0_sq, df_total
+    s0_med = float(np.nanmedian(s0_sq_vec[use])) if np.any(use) else float(np.nanmedian(s0_sq_vec))
+    return s2_post, d0, s0_med, df_total
 
 
 def _normalize_layer_independently(mat: np.ndarray) -> np.ndarray:
@@ -679,16 +722,18 @@ def _compute_log_us_contrast(
     sample_ids: np.ndarray | None = None,
     paired_replicates: bool = False,
 ) -> dict[str, Any]:
-    """Log-scale unspliced/spliced contrast with ratio-matched pseudocounts and moderated t.
+    """Log-scale unspliced/spliced contrast with Haldane-Anscombe stabilization and limma-trend.
 
-    Uses gene-specific pooled-ratio-matched pseudocounts ``pc_s = pseudocount`` and
-    ``pc_u = pseudocount * rho_g`` (where ``rho_g`` is the pooled gene U/S ratio) so that
-    low-count genes experience identical regularization on U and S — eliminating the
-    negative attenuation bias in ``dU - dS`` for pure transcriptional upregulation.
+    Uses Haldane-Anscombe ``0.5`` count-scale stabilization on both U and S (which has zero
+    first-order ``O(1/lambda)`` Poisson log bias) and independent layer normalization when
+    ``layer_size_factors=True``. On pseudobulk, variance moderation uses limma-trend
+    (abundance-dependent prior variance as a smooth function of ``log1p(min(U_tot, S_tot))``)
+    so Type I error stays uniform across count bins.
 
     When ``strata`` is provided (e.g. cell types for composition-adjusted analysis),
-    contrasts are estimated within each stratum containing both target and reference
-    observations and combined via inverse-variance weighting.
+    contrasts are estimated within each stratum containing >= 2 observations in both target
+    and reference and combined via inverse-variance weighting; raises ``ValueError`` if no
+    stratum spans both groups.
     """
     t_mask = np.asarray(t_mask, dtype=bool)
     r_mask = np.asarray(r_mask, dtype=bool)
@@ -723,6 +768,11 @@ def _compute_log_us_contrast(
                         strata=None,
                     )
                 )
+        if not stratum_results:
+            raise ValueError(
+                "No stratum in stratify_by contains >= 2 observations in both target and "
+                "reference groups (stratify_by may be completely confounded with groupby)."
+            )
         if stratum_results:
             n_genes = len(stratum_results[0]["delta_u"])
 
@@ -868,10 +918,14 @@ def _compute_log_us_contrast(
             n_pairs = int(paired_dU_mat.shape[0])
             df_resid = float(n_pairs - 1)
 
+            trend_cov = np.log1p(np.minimum(uns_raw_totals, spl_raw_totals))
+
             def _pb_paired_mod_se(a: float, b: float) -> tuple[np.ndarray, float, float, float]:
                 D = a * paired_dU_mat + b * paired_dS_mat
                 s2 = np.var(D, axis=0, ddof=1)
-                s2_mod, d0, s0_sq, df_tot = _limma_squeeze_var(s2, df_resid, valid_mask=both_expr)
+                s2_mod, d0, s0_sq, df_tot = _limma_squeeze_var(
+                    s2, df_resid, valid_mask=both_expr, covariate=trend_cov
+                )
                 se = np.sqrt(np.maximum(s2_mod / n_pairs, 0.0))
                 se[~np.isfinite(se) | (se <= 0.0)] = np.nan
                 return se, d0, s0_sq, df_tot
@@ -894,6 +948,7 @@ def _compute_log_us_contrast(
             df_resid = float(n_t + n_r - 2)
             if df_resid >= 1.0:
                 inv_n = 1.0 / n_t + 1.0 / n_r
+                trend_cov = np.log1p(np.minimum(uns_raw_totals, spl_raw_totals))
 
                 def _pb_mod_se(a: float, b: float) -> tuple[np.ndarray, float, float, float]:
                     C = a * yU + b * yS
@@ -903,7 +958,7 @@ def _compute_log_us_contrast(
                     ss_r = np.sum((Cr - Cr.mean(axis=0, keepdims=True)) ** 2, axis=0)
                     s2 = (ss_t + ss_r) / df_resid
                     s2_mod, d0, s0_sq, df_tot = _limma_squeeze_var(
-                        s2, df_resid, valid_mask=both_expr
+                        s2, df_resid, valid_mask=both_expr, covariate=trend_cov
                     )
                     se = np.sqrt(np.maximum(s2_mod * inv_n, 0.0))
                     se[~np.isfinite(se) | (se <= 0.0)] = np.nan
@@ -987,6 +1042,12 @@ def _compute_log_us_contrast(
         df_R = float(max(n_t + n_r - 2, 1))
         df_c = df_R
         limma_info = {"moderated_t": False, "df_residual": df_R}
+
+    # All-zero genes (no unspliced and no spliced counts anywhere) carry no variance information
+    all_zero = (uns_raw_totals <= 0.0) & (spl_raw_totals <= 0.0)
+    if np.any(all_zero):
+        se_R = np.where(all_zero, np.nan, se_R)
+        se_c = np.where(all_zero, np.nan, se_c)
 
     # Transcription fraction phi = dU / dS (defined when |dS| >= 0.1 natural-log units)
     with np.errstate(divide="ignore", invalid="ignore"):

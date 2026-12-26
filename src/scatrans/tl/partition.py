@@ -49,7 +49,7 @@ from .nascent import (
     REPRO_COL,
     nascent_activity_score,
 )
-from .pipeline import active_score_simple
+from .pipeline import active_score_simple, differential_expression_simple
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -503,10 +503,9 @@ def partition_de_by_mechanism(
     # gene selection (half 1) is statistically independent of mechanism contrast estimation
     # (half 2), eliminating post-selection winner's-curse bias on S.
     adata_for_mech = adata
+    adata_for_de: Any | None = None
     de_eff = de
     if count_split:
-        import numpy as np
-
         if not (0.0 < float(count_split_p) < 1.0):
             raise ValueError("count_split_p must be strictly between 0 and 1.")
         rng_cs = np.random.default_rng(count_split_seed)
@@ -523,14 +522,14 @@ def partition_de_by_mechanism(
         elif "mature" in adata_de_half.layers:
             adata_de_half.X = adata_de_half.layers["mature"].copy()
             adata_mech_half.X = adata_mech_half.layers["mature"].copy()
+        adata_for_de = adata_de_half
         if isinstance(de, str) and de.lower() == _BUILTIN_DE:
-            _, de_half_df = differential_expression(
+            _, de_half_df = differential_expression_simple(
                 adata_de_half,
                 groupby=groupby,
                 target_group=target_group,
                 reference_group=reference_group,
                 sample_col=sample_col,
-                **(dict(de_kwargs or {})),
             )
             de_eff = de_half_df
         adata_for_mech = adata_mech_half
@@ -567,8 +566,9 @@ def partition_de_by_mechanism(
         regime = {"reliability": 0.5, "regime": "unknown", "error": str(exc)}
     reliability = float(regime.get("reliability", 0.5))
 
+    de_target_adata = adata_for_de if adata_for_de is not None else adata_res
     selected_idx, de_source, de_diag, de_stats = _resolve_de_membership(
-        adata_res,
+        de_target_adata,
         all_results,
         de_eff,
         groupby=groupby,

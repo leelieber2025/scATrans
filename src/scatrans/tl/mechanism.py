@@ -365,12 +365,11 @@ def annotate_mechanism_class(
     expressed = _expressed_mask(df)
 
     # Use the log-scale mechanism contrast (dU - midpoint*dS) with Student-t / moderated-t
-    # gating whenever available and no legacy/abnorm residual override was requested.
+    # gating whenever available and no explicit residual_col override was requested.
     use_log_contrast = (
         residual_col is None
         and CONTRAST_COL in df.columns
         and CONTRAST_SE_COL in df.columns
-        and ABNORM_RESID_COL not in df.columns
     )
 
     if flag_induction_confound is None:
@@ -724,33 +723,60 @@ def _estimate_inter_gene_cor(
     if int(np.sum(obs_mask)) < 4:
         return 0.0
 
-    sub = adata[obs_mask, idx]
+    # Compute full-library depth totals BEFORE subsetting to program genes so we remove
+    # sequencing-depth variation without dividing out the program's own co-regulation.
+    sub_obs = adata[obs_mask]
+    full_u_totals: np.ndarray | None = None
+    full_s_totals: np.ndarray | None = None
+
     if (
         sample_col is not None
-        and sample_col in sub.obs.columns
+        and sample_col in sub_obs.obs.columns
         and groupby is not None
-        and groupby in sub.obs.columns
+        and groupby in sub_obs.obs.columns
     ):
         try:
-            pb = _pseudobulk_with_layers(
-                sub,
+            pb_full = _pseudobulk_with_layers(
+                sub_obs,
                 sample_col=sample_col,
                 groupby=groupby,
-                layers=[ly for ly in ("spliced", "unspliced") if ly in sub.layers],
+                layers=[ly for ly in ("spliced", "unspliced") if ly in sub_obs.layers],
                 min_cells=1,
                 min_counts=1,
             )
-            if pb.n_obs >= 4:
-                sub = pb
-                group_arr = pb.obs[groupby].map(_normalize_group_label).to_numpy()
+            if pb_full.n_obs >= 4:
+                if "unspliced" in pb_full.layers and "spliced" in pb_full.layers:
+                    full_u_totals = np.asarray(pb_full.layers["unspliced"].sum(axis=1), dtype=float).ravel()
+                    full_s_totals = np.asarray(pb_full.layers["spliced"].sum(axis=1), dtype=float).ravel()
+                sub = pb_full[:, idx]
+                group_arr = pb_full.obs[groupby].map(_normalize_group_label).to_numpy()
+            else:
+                if "unspliced" in sub_obs.layers and "spliced" in sub_obs.layers:
+                    full_u_totals = np.asarray(sub_obs.layers["unspliced"].sum(axis=1), dtype=float).ravel()
+                    full_s_totals = np.asarray(sub_obs.layers["spliced"].sum(axis=1), dtype=float).ravel()
+                sub = sub_obs[:, idx]
         except Exception:
-            pass
+            if "unspliced" in sub_obs.layers and "spliced" in sub_obs.layers:
+                full_u_totals = np.asarray(sub_obs.layers["unspliced"].sum(axis=1), dtype=float).ravel()
+                full_s_totals = np.asarray(sub_obs.layers["spliced"].sum(axis=1), dtype=float).ravel()
+            sub = sub_obs[:, idx]
+    else:
+        if "unspliced" in sub_obs.layers and "spliced" in sub_obs.layers:
+            full_u_totals = np.asarray(sub_obs.layers["unspliced"].sum(axis=1), dtype=float).ravel()
+            full_s_totals = np.asarray(sub_obs.layers["spliced"].sum(axis=1), dtype=float).ravel()
+        sub = sub_obs[:, idx]
 
     if "unspliced" in sub.layers and "spliced" in sub.layers:
         U = sub.layers["unspliced"]
         S = sub.layers["spliced"]
         U_arr = np.asarray(U.toarray() if sparse.issparse(U) else U, dtype=float)
         S_arr = np.asarray(S.toarray() if sparse.issparse(S) else S, dtype=float)
+        if full_u_totals is not None and np.any(full_u_totals > 0):
+            u_fac = np.where(full_u_totals > 0, float(np.median(full_u_totals[full_u_totals > 0])) / np.maximum(full_u_totals, 1e-12), 1.0)
+            U_arr = U_arr * u_fac[:, None]
+        if full_s_totals is not None and np.any(full_s_totals > 0):
+            s_fac = np.where(full_s_totals > 0, float(np.median(full_s_totals[full_s_totals > 0])) / np.maximum(full_s_totals, 1e-12), 1.0)
+            S_arr = S_arr * s_fac[:, None]
         X = np.log(np.maximum(U_arr, 0.0) + 0.5) - float(midpoint) * np.log(
             np.maximum(S_arr, 0.0) + 0.5
         )
@@ -857,10 +883,23 @@ def program_mechanism(
     """
     df = results
     _warn_gene_set_mapping(df.index, gene_sets, context="program_mechanism")
+    has_du_ds = ("delta_u" in df.columns) and ("delta_s" in df.columns)
+    du_ser = pd.to_numeric(df["delta_u"], errors="coerce") if has_du_ds else None
+    ds_ser = pd.to_numeric(df["delta_s"], errors="coerce") if has_du_ds else None
+
     if support_col is not None:
         if support_col not in df.columns:
             raise KeyError(f"support_col={support_col!r} not in results columns")
         support = pd.to_numeric(df[support_col], errors="coerce").to_numpy(float)
+    elif has_du_ds and SUPPORT_COL in df.columns and CONTRAST_COL in df.columns:
+        # On log-contrast tables, dU - 0.5*dS scales with induction magnitude (pure
+        # transcription with larger fold change looks "more transcriptional" than a
+        # weaker pure-transcription background). Use the induction-invariant log2 EISA
+        # ratio R = (dU - dS)/log(2) (masked by finite support / valid_expr) for
+        # competitive testing, and also report aggregate program_phi = sum(dU)/sum(dS).
+        sup_mask = np.isfinite(pd.to_numeric(df[SUPPORT_COL], errors="coerce").to_numpy(float))
+        r_vals = (du_ser.to_numpy(float) - ds_ser.to_numpy(float)) / np.log(2.0)
+        support = np.where(sup_mask, r_vals, np.nan)
     elif SUPPORT_COL in df.columns:
         support = pd.to_numeric(df[SUPPORT_COL], errors="coerce").to_numpy(float)
     else:
@@ -882,10 +921,13 @@ def program_mechanism(
 
     rows = []
     for name, genes in gene_sets.items():
-        in_set = universe.intersection(pd.Index([str(g) for g in genes]))
+        uniq_input = list(dict.fromkeys(str(g) for g in genes))
+        in_table = [g for g in uniq_input if g in df.index]
+        in_set = universe.intersection(pd.Index(uniq_input))
         n = len(in_set)
         if n < min_genes:
             continue
+        filtered_out = [g for g in in_table if g not in in_set]
         fg = s.loc[in_set].to_numpy(float)
         # background: generic genes (in no program) when exclude_other_programs,
         # else all tested genes outside the current set.
@@ -894,16 +936,13 @@ def program_mechanism(
         )
         bg = s.loc[bg_idx].to_numpy(float)
         if len(bg) == 0 and exclude_other_programs:
-            # The generic background is empty because every tested gene falls in
-            # some program (common when the user passes a complete partition of the
-            # DE list). Fall back to the plain competitive background (all tested
-            # genes outside this set) rather than silently dropping the program.
             logger.warning(
                 "program_mechanism: generic background empty for %r (all tested genes "
                 "are inside some program); falling back to competitive background.",
                 name,
             )
-            bg = s.loc[universe.difference(in_set)].to_numpy(float)
+            bg_idx = universe.difference(in_set)
+            bg = s.loc[bg_idx].to_numpy(float)
         if len(bg) == 0:
             continue
         use_camera = (adata is not None) or (inter_gene_cor is not None)
@@ -912,11 +951,21 @@ def program_mechanism(
         row_rec: dict[str, Any] = {
             "program": name,
             "n_genes": int(n),
+            "n_genes_input": int(len(in_table)),
+            "n_genes_filtered": int(len(filtered_out)),
+            "filtered_genes": ",".join(filtered_out[:20]),
             "mean_support": fg_mean,
             "bg_mean_support": bg_mean,
             "U": float(U),
             "p_value": float(p_mw),
         }
+        if has_du_ds and du_ser is not None and ds_ser is not None:
+            sum_du_fg = float(np.nansum(du_ser.loc[in_set].to_numpy(float)))
+            sum_ds_fg = float(np.nansum(ds_ser.loc[in_set].to_numpy(float)))
+            sum_du_bg = float(np.nansum(du_ser.loc[bg_idx].to_numpy(float)))
+            sum_ds_bg = float(np.nansum(ds_ser.loc[bg_idx].to_numpy(float)))
+            row_rec["program_phi"] = (sum_du_fg / sum_ds_fg) if abs(sum_ds_fg) > 1e-8 else np.nan
+            row_rec["bg_phi"] = (sum_du_bg / sum_ds_bg) if abs(sum_ds_bg) > 1e-8 else np.nan
         if use_camera:
             if inter_gene_cor is not None:
                 rho = float(inter_gene_cor)
@@ -1150,15 +1199,21 @@ def program_mechanism_induction_matched(
 
     rows: list[dict[str, Any]] = []
     for name, genes in gene_sets.items():
-        in_set = uni.intersection(pd.Index([str(g) for g in genes]))
+        uniq_input = list(dict.fromkeys(str(g) for g in genes))
+        in_table = [g for g in uniq_input if g in results.index]
+        in_set = uni.intersection(pd.Index(uniq_input))
         n = len(in_set)
         if n < min_genes:
             continue
+        filtered_out = [g for g in in_table if g not in in_set]
         is_prog = np.asarray(uni.isin(in_set), dtype=bool)
         fg = S[is_prog]
         row: dict[str, Any] = {
             "program": name,
             "n_genes": int(n),
+            "n_genes_input": int(len(in_table)),
+            "n_genes_filtered": int(len(filtered_out)),
+            "filtered_genes": ",".join(filtered_out[:20]),
             "n_universe": int(len(uni)),
             "mean_support": float(np.mean(fg)),
             "mean_logfc": float(np.mean(L[is_prog])),

@@ -625,3 +625,111 @@ def test_induction_matched_structural_covariates_and_concordance():
     assert "intron_number" in adj.iloc[0]["regression_covariates"]
 
 
+def test_limma_trend_uniform_across_abundance_bins():
+    """Limma-trend eliminates low-U FPR inflation and high-U over-conservatism on 3v3 pseudobulk."""
+    rng = np.random.default_rng(81)
+    n_g = 400
+    # Half low-U (~15 total U), half high-U (~400 total U), pure null
+    base_u = np.concatenate([np.full(200, 0.12), np.full(200, 3.0)])
+    base_s = base_u * 5.0
+    samples, conds, U_list, S_list = [], [], [], []
+    for grp in ("T", "R"):
+        for rep in range(3):
+            samples.extend([f"{grp}_{rep}"] * 20)
+            conds.extend([grp] * 20)
+            U_list.append(rng.poisson(base_u, size=(20, n_g)))
+            S_list.append(rng.poisson(base_s, size=(20, n_g)))
+
+    adata = _make_adata(np.vstack(U_list), np.vstack(S_list), conds, sample=samples)
+    de = pd.DataFrame({"logFC": 1.0, "p_adj": 1e-4}, index=adata.var_names)
+    res = scat.partition_de_by_mechanism(
+        adata, groupby="condition", target_group="T", reference_group="R", sample_col="sample", de=de
+    )
+    gt = res.gene_table.reindex(adata.var_names)
+    p = gt["mechanism_contrast_pval"].to_numpy(float)
+    low_u_fpr = float(np.nanmean(p[:200] < 0.05))
+    high_u_fpr = float(np.nanmean(p[200:] < 0.05))
+    assert low_u_fpr < 0.12, f"Low-U bin FPR still inflated: {low_u_fpr:.3f}"
+    assert high_u_fpr > 0.015, f"High-U bin too conservative: {high_u_fpr:.3f}"
+
+
+def test_camera_vif_depth_normalized_under_null():
+    """Sample sequencing depth variation (SD=0.3) must not inflate CAMERA VIF."""
+    rng = np.random.default_rng(82)
+    n_g = 80
+    samples, conds, U_list, S_list = [], [], [], []
+    for grp in ("T", "R"):
+        for rep in range(6):
+            samples.extend([f"{grp}_{rep}"] * 20)
+            conds.extend([grp] * 20)
+            depth = float(np.exp(rng.normal(0.0, 0.35)))
+            S_list.append(rng.poisson(4.0 * depth, size=(20, n_g)))
+            U_list.append(rng.poisson(0.8 * depth, size=(20, n_g)))
+    adata = _make_adata(np.vstack(U_list), np.vstack(S_list), conds, sample=samples)
+    df = pd.DataFrame({"transcription_support": rng.normal(0, 1, n_g)}, index=adata.var_names)
+    pm = scat.program_mechanism(
+        df,
+        {"NULL_SET": list(adata.var_names[:16])},
+        adata=adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+    )
+    assert pm.iloc[0]["vif"] < 2.0, f"Depth variation inflated CAMERA VIF to {pm.iloc[0]['vif']:.2f}"
+
+
+def test_program_mechanism_induction_invariant_and_reports_filtered():
+    """Stronger pure-transcription program is NOT called more transcriptional; dropped members reported."""
+    rng = np.random.default_rng(83)
+    n_g = 120
+    # All genes pure transcription: program (0..19) is 6x, background (20..119) is 2x
+    S_r = rng.poisson(3.0, (150, n_g)).astype(float)
+    U_r = rng.poisson(0.6, (150, n_g)).astype(float)
+    S_t = rng.poisson(6.0, (150, n_g)).astype(float)
+    U_t = rng.poisson(1.2, (150, n_g)).astype(float)
+    S_t[:, :20] = rng.poisson(18.0, (150, 20))
+    U_t[:, :20] = rng.poisson(3.6, (150, 20))
+    # Force G0, G1 to have U=0 so they are filtered out and reported
+    U_r[:, :2] = 0.0
+    U_t[:, :2] = 0.0
+    adata = _make_adata(np.vstack([U_t, U_r]), np.vstack([S_t, S_r]), ["T"] * 150 + ["R"] * 150)
+    de = pd.DataFrame({"logFC": 2.0, "p_adj": 1e-6}, index=adata.var_names)
+    res = scat.partition_de_by_mechanism(
+        adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        de=de,
+        gene_sets={"STRONG_TXN": list(adata.var_names[:20])},
+    )
+    pm = res.programs
+    assert int(pm.iloc[0]["n_genes_input"]) == 20
+    assert int(pm.iloc[0]["n_genes_filtered"]) == 2
+    assert "G0" in pm.iloc[0]["filtered_genes"]
+    assert abs(float(pm.iloc[0]["program_phi"]) - 1.0) < 0.15
+    assert bool(pm.iloc[0]["significant"]) is False
+
+
+def test_stratify_by_confounded_and_pseudobulk_raise_and_palette_has_destab():
+    """Confounded stratify_by raises ValueError; palette includes destabilization-driven."""
+    from scatrans.pl._palettes import MECHANISM_CLASS_COLORS
+
+    assert "destabilization-driven" in MECHANISM_CLASS_COLORS
+
+    rng = np.random.default_rng(84)
+    U = rng.poisson(1.0, (60, 20)).astype(float)
+    S = rng.poisson(4.0, (60, 20)).astype(float)
+    # cell_type completely confounded with condition!
+    adata = _make_adata(U, S, ["T"] * 30 + ["R"] * 30, cell_type=["A"] * 30 + ["B"] * 30)
+    with pytest.raises(ValueError, match="confounded"):
+        scat.active_score(
+            adata,
+            groupby="condition",
+            target_group="T",
+            reference_group="R",
+            stratify_by="cell_type",
+        )
+
+
+

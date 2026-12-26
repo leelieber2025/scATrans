@@ -94,8 +94,15 @@ def test_two_cells_per_group_all_zero_gene_returns_finite_outputs():
         show_plot=False,
     )
 
+    nullable_cols = [
+        "unspliced_excess_se",
+        "transcription_fraction",
+        "mechanism_contrast_se",
+        "mechanism_contrast_t",
+        "mechanism_contrast_pval",
+    ]
     numeric = all_results.select_dtypes(include=[np.number]).drop(
-        columns=["unspliced_excess_se"], errors="ignore"
+        columns=nullable_cols, errors="ignore"
     )
     assert np.isfinite(numeric.to_numpy()).all()
     if "unspliced_excess_se" in all_results.columns:
@@ -151,8 +158,15 @@ def test_two_cells_per_group_entire_matrix_zero_counts():
     )
 
     assert len(all_results) == adata.n_vars
+    nullable_cols = [
+        "unspliced_excess_se",
+        "transcription_fraction",
+        "mechanism_contrast_se",
+        "mechanism_contrast_t",
+        "mechanism_contrast_pval",
+    ]
     numeric = all_results.select_dtypes(include=[np.number]).drop(
-        columns=["unspliced_excess_se"], errors="ignore"
+        columns=nullable_cols, errors="ignore"
     )
     assert np.isfinite(numeric.to_numpy()).all()
     if "unspliced_excess_se" in all_results.columns:

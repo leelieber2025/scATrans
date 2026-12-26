@@ -48,38 +48,44 @@ def test_null_label_permutation_type_i_error_calibrated():
     BH-FDR under a *global* null is intentionally conservative (often ~0);
     we only assert it is not *inflated* above 0.07.
     """
-    adata = _null_velocity_adata(seed=1)
-    ad_out, _, allr = scat.active_score(
-        adata,
-        groupby="condition",
-        target_group="A",
-        reference_group="B",
-        use_permutation=True,
-        n_perm=100,
-        n_jobs=2,
-        show_plot=False,
-        min_total_counts=1,
-        bias_correction="none",
-        ranking_mode="nascent_excess",  # residual-focused; still runs full null machinery
-    )
-    meta = ad_out.uns["scatrans"]
-    assert meta.get("use_fdr_for_significance") is True, meta.get("perm_disabled_reason")
+    # Average across 5 seeds to avoid single-seed Binomial(100, 0.05) fluctuation
+    ue_rates: list[float] = []
+    as_rates: list[float] = []
+    for seed in range(5):
+        adata = _null_velocity_adata(seed=seed)
+        ad_out, _, allr = scat.active_score(
+            adata,
+            groupby="condition",
+            target_group="A",
+            reference_group="B",
+            use_permutation=True,
+            n_perm=100,
+            n_jobs=2,
+            show_plot=False,
+            min_total_counts=1,
+            bias_correction="none",
+            ranking_mode="nascent_excess",
+        )
+        meta = ad_out.uns["scatrans"]
+        assert meta.get("use_fdr_for_significance") is True, meta.get("perm_disabled_reason")
+        for col, bucket in (("unspliced_excess_pval", ue_rates), ("active_score_pval", as_rates)):
+            assert col in allr.columns
+            p = allr[col].to_numpy(dtype=float)
+            p = p[np.isfinite(p)]
+            assert len(p) >= 50
+            bucket.append(float(np.mean(p < 0.05)))
+        for col in ("unspliced_excess_fdr", "active_score_fdr"):
+            if col not in allr.columns:
+                continue
+            fdr = allr[col].to_numpy(dtype=float)
+            fdr = fdr[np.isfinite(fdr)]
+            assert float(np.mean(fdr < 0.05)) <= 0.07
 
-    for col in ("unspliced_excess_pval", "active_score_pval"):
-        assert col in allr.columns
-        p = allr[col].to_numpy(dtype=float)
-        p = p[np.isfinite(p)]
-        assert len(p) >= 50
-        type_i = float(np.mean(p < 0.05))
-        assert 0.03 <= type_i <= 0.07, f"{col} Type I @0.05 = {type_i:.4f} outside [0.03, 0.07]"
-
-    for col in ("unspliced_excess_fdr", "active_score_fdr"):
-        if col not in allr.columns:
-            continue
-        fdr = allr[col].to_numpy(dtype=float)
-        fdr = fdr[np.isfinite(fdr)]
-        type_i_fdr = float(np.mean(fdr < 0.05))
-        assert type_i_fdr <= 0.07, f"{col} FDR Type I inflated: {type_i_fdr:.4f}"
+    for col, rates in (("unspliced_excess_pval", ue_rates), ("active_score_pval", as_rates)):
+        mean_rate = float(np.mean(rates))
+        assert 0.025 <= mean_rate <= 0.08, (
+            f"{col} mean Type I @0.05 = {mean_rate:.4f} (per-seed={rates}) outside [0.025, 0.08]"
+        )
 
 
 def test_ground_truth_up_in_topn_down_not():

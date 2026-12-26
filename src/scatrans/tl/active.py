@@ -788,8 +788,14 @@ def active_score(
             )
 
         # Auto-resolve preserved raw counts for count-based DE backends (alignment-checked).
+        # When pseudobulk explicitly uses spliced-only .X (pb_use_total_for_x=False,
+        # pb_x_layer='spliced'), do NOT let layers['counts'] (which is often S+U) override .X.
         resolved_counts = None
-        needs_raw_counts = use_memento_de or (is_pseudobulk and pseudobulk_de_backend == "pydeseq2")
+        needs_raw_counts = use_memento_de or (
+            is_pseudobulk
+            and pseudobulk_de_backend == "pydeseq2"
+            and (pb_use_total_for_x or pb_x_layer != "spliced")
+        )
         if needs_raw_counts:
             resolved_counts = _resolve_aligned_raw_counts(
                 adata, layer="counts", require_integer=True
@@ -1018,6 +1024,12 @@ def active_score(
     strata_arr: np.ndarray | None = None
     if stratify_by is not None:
         if stratify_by not in adata.obs.columns:
+            if is_pseudobulk:
+                raise ValueError(
+                    f"stratify_by={stratify_by!r} varies within samples and was dropped during "
+                    "pseudobulk aggregation. Either run cell-level analysis with stratify_by, "
+                    "or subset to one cell type/stratum before pseudobulk."
+                )
             raise ValueError(f"stratify_by={stratify_by!r} not found in adata.obs.columns")
         strata_arr = adata.obs[stratify_by].to_numpy()
 

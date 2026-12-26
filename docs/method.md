@@ -14,18 +14,16 @@ mode diagram below). Equation numbers here are local to this documentation
 page; the residual core matches the manuscript Methods (reference-corrected
 excess and Huber gene-structure residualization).
 
-**Primary software path (package 0.11.x):** DE
-defines gene-list membership; the residual annotates transcription vs.
-stabilization support; program-level calls (competitive and optional
-induction-matched) are preferred over hard per-gene claims; for **absolute**
-program placement use
-{func}`~scatrans.program_mechanism_permutation_calibrated` (observed mean minus
-the same gene set’s expectation under shuffled condition labels — Methods
-subsection *Permutation-calibrated program placement*); optional
-`add_nascent_score` is a **detection** axis and never rewrites mechanism labels.
-Gene-wise residual permutation FDR (`use_permutation=True` on `active_score`) is
-**optional** (Mode A) and separate from program-level calibration. Product
-scope: {doc}`faq`.
+**Primary software path (package 0.12.1+):** DE
+defines gene-list membership (using mature `spliced` counts on pseudobulk);
+the log-scale U/S contrast ($\Delta U, \Delta S$, EISA ratio $R = \Delta U - \Delta S$,
+and mechanism contrast $\Delta U - 0.5\Delta S$) with layer-specific size factors
+annotates transcriptional versus post-transcriptional support (including down-regulated
+genes); program-level calls (CAMERA VIF-adjusted competitive tests,
+{func}`~scatrans.program_mechanism_sample_level`, and
+{func}`~scatrans.program_mechanism_bootstrap`) are preferred over hard per-gene
+claims. Optional `add_nascent_score` is a **detection** axis and never rewrites
+mechanism labels. Product scope: {doc}`faq`.
 
 - Output columns and reporting: {doc}`statistical_guidance`
 - Domain conventions: {doc}`domain_assumptions`
@@ -115,15 +113,40 @@ Cells are aggregated by biological sample, so that the observational unit $i$ is
 
 $\mathcal{G}_{valid}$ denotes the genes retained for modeling: those with available length and intron annotation and with total counts $\sum_{i}^{}\left( U_{i,h} + S_{i,h} \right) \geq \kappa$ (`min_total_counts`, default 50).
 
-### Step 1: Reference-corrected unspliced excess
+### Step 1: Log-scale U/S contrast and limma-trend moderation (default `residual_scale="log"`)
 
-The gene-wise reference ratio is shrunk toward a global background ratio $\rho_{0}$ by additive pseudo-count shrinkage, and the excess is the vertical deviation of the target group from the reference steady-state line:
+Starting in `0.12.1`, the default contrast is computed on the **log scale** with
+Haldane–Anscombe $0.5$ count-scale stabilization and independent layer
+normalization (`layer_size_factors=True`):
 
-$${\widehat{\rho}}_{R,g} = \frac{{\bar{U}}_{R,g} + \eta\,\rho_{0}}{{\bar{S}}_{R,g} + \eta},\quad\quad\rho_{0} = \frac{\sum_{i \in R}^{}{\sum_{h = 1}^{G}U_{i,h}} + \epsilon}{\sum_{i \in R}^{}{\sum_{h = 1}^{G}S_{i,h}} + \epsilon},$$
+$$\Delta U_g = \log\frac{\bar{U}_{T,g} + 0.5/n_T}{\bar{U}_{R,g} + 0.5/n_R} - \operatorname{med}_h(\Delta U_h), \qquad
+\Delta S_g = \log\frac{\bar{S}_{T,g} + 0.5/n_T}{\bar{S}_{R,g} + 0.5/n_R} - \operatorname{med}_h(\Delta S_h),$$
 
-$$\Delta_{g} = {\bar{U}}_{T,g} - {\widehat{\rho}}_{R,g}\,{\bar{S}}_{T,g}.$$
+$$R_g = \Delta U_g - \Delta S_g, \qquad C_g = \Delta U_g - 0.5\,\Delta S_g, \qquad \phi_g = \frac{\Delta U_g}{\Delta S_g}.$$
 
-Here $\epsilon = 10^{- 8}$ is a numerical constant and $\eta > 0$ is a prior weight (default $\eta = 5$). Eq. 2 is equivalent to adding $\eta$ pseudo-spliced units carrying an expected unspliced abundance $\eta\rho_{0}$: it stabilizes the ratio of low-coverage genes on the pseudobulk scale where ${\bar{S}}_{R,g} \gg \eta$. On the **cell-level** path, per-cell mean counts are typically much smaller than $\eta = 5$, so additive shrinkage would compress ${\widehat{\rho}}_{R,g}$ toward the global constant $\rho_{0}$; scATrans therefore defaults to hierarchical log-ratio empirical Bayes shrinkage (`gamma_method="empirical_bayes"`) at the cell level and `gamma_method="heuristic_shrink"` for pseudobulk (users can override via `gamma_method=`). A positive $\Delta_{g}$ indicates more unspliced RNA in the target group than expected from its mature-mRNA level under the reference $U/S$ relationship. In the implementation this quantity is also stored under a legacy `velocity_delta_raw` alias, but it is a static, condition-comparative contrast and must not be interpreted as a dynamical RNA-velocity estimate.
+Multiplicative gene-specific intron capture efficiency cancels in log ratios,
+so effect sizes are invariant to gene abundance and cell count. Genes must meet
+separate minimum count thresholds (`min_unspliced_counts=10`,
+`min_spliced_counts=20`, and `min_total_counts=50`) to be classified; otherwise
+they are marked `unknown`.
+
+- **Pseudobulk**: per-sample $U$ and $S$ layers are normalized independently,
+  within-donor differences are taken when `paired_replicates=True`, and
+  per-gene variances are moderated using **limma-trend** (abundance-dependent
+  prior variance $s_{0,g}^2$ as a smooth function of $\log(1 + \min(U_g, S_g))$),
+  yielding Student-$t$ p-values and BH-FDR calibrated confidence.
+- **Cell-level**: sparse-safe delta-method variances floored by the Poisson
+  variance are used.
+- **Legacy linear track** (`residual_scale="linear"`): retains
+  $\Delta_g = \bar{U}_{T,g} - \widehat{\rho}_{R,g}\bar{S}_{T,g}$ with
+  hierarchical empirical Bayes reference shrinkage (`gamma_method="empirical_bayes"`,
+  using count-scale $0.5\,\rho_0 / 0.5$ zero-count stabilization) and optional
+  Huber gene-structure regression.
+
+A negative $R_g = \Delta U_g - \Delta S_g$ (or negative signed contrast) is a
+**post-transcriptional** signal mixing mRNA stability, splicing/intron-retention
+release, and nuclear export; literal stabilization claims require orthogonal
+decay or metabolic-labeling data.
 
 ### Step 2: Robust gene-structure bias correction
 
@@ -194,10 +217,18 @@ offset is across shuffles — **not** the sampling SE of the observed mean $m$.
 Negative `calibrated` → stabilization-weighted; positive → transcription-
 weighted.
 
-**What to report.** The manuscript focuses on the displacement `calibrated`
-(and shows that a transcriptional control returns near zero while a true
-stabilization program does not). The package still returns several optional
-summaries so users can choose what fits their claim:
+**What to report.** Prefer {func}`~scatrans.program_mechanism_sample_level`
+(exact sample-level Welch $t$-test across biological replicates, immune to
+inter-gene correlation) when replicates are available, or
+{func}`~scatrans.program_mechanism_bootstrap` (within-condition bootstrap CI
+for $H_0:\text{mean contrast}=0$, recommended with $\ge 8$ replicates per
+group). Note that label permutation (`program_mechanism_permutation_calibrated`)
+tests complete equality between conditions (which is violated whenever genes
+have real DE) and is therefore mainly diagnostic for structural offset rather
+than a standalone test of mechanism under strong DE. For competitive tests
+(`program_mechanism`), scATrans reports CAMERA VIF-adjusted p-values, aggregate
+$\Phi = \sum \Delta U / \sum \Delta S$, and the count/list of members filtered
+by U/S thresholds.
 
 | Column | Role |
 |--------|------|
