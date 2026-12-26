@@ -838,3 +838,63 @@ def test_downregulated_program_direction_and_mixed_induction_invariance():
         de=de,
     )
     assert sl_with_de.iloc[0]["direction"] == "destabilization-driven"
+
+
+def test_sample_level_filters_low_u_and_unperturbed_bg_keeps_power():
+    """program_mechanism_sample_level filters U=0 genes (preventing false stabilization);
+    program_mechanism with program_restrict_to_selected=False keeps power on stabilization."""
+    rng = np.random.default_rng(99)
+    n_g = 100
+    samples, conds, U_list, S_list = [], [], [], []
+    for grp in ("T", "R"):
+        for rep in range(4):
+            samples.extend([f"{grp}_{rep}"] * 20)
+            conds.extend([grp] * 20)
+            s_rate = np.full(n_g, 3.0)
+            u_rate = np.full(n_g, 0.6)
+            if grp == "T":
+                # G0..G9: 5x pure transcription, EXCEPT G0..G4 have U=0 (undetectable intron)
+                s_rate[:10] *= 5.0
+                u_rate[5:10] *= 5.0
+                # G10..G19: 5x pure stabilization
+                s_rate[10:20] *= 5.0
+            u_rate[:5] = 0.0
+            S_list.append(rng.poisson(s_rate, size=(20, n_g)))
+            U_list.append(rng.poisson(u_rate, size=(20, n_g)))
+
+    adata = _make_adata(np.vstack(U_list), np.vstack(S_list), conds, sample=samples)
+    de = pd.DataFrame(
+        {
+            "logFC": np.concatenate([np.full(20, 2.3), np.zeros(80)]),
+            "p_adj": np.concatenate([np.full(20, 1e-6), np.full(80, 0.8)]),
+        },
+        index=adata.var_names,
+    )
+    sl = scat.program_mechanism_sample_level(
+        adata,
+        {"TXN_WITH_ZERO_U": list(adata.var_names[:10])},
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+        de=de,
+        min_genes=4,
+    )
+    assert int(sl.iloc[0]["n_genes_input"]) == 10
+    assert int(sl.iloc[0]["n_genes_filtered"]) == 5
+    assert sl.iloc[0]["delta_score"] > 0.0
+    assert sl.iloc[0]["direction"] != "stabilization-driven"
+
+    # Unperturbed genome-wide background (program_restrict_to_selected=False) still detects stabilization
+    res = scat.partition_de_by_mechanism(
+        adata,
+        groupby="condition",
+        target_group="T",
+        reference_group="R",
+        sample_col="sample",
+        de=de,
+        gene_sets={"STAB": list(adata.var_names[10:20])},
+        program_restrict_to_selected=False,
+    )
+    assert res.programs.iloc[0]["direction"] == "stabilization-driven"
+    assert bool(res.programs.iloc[0]["significant"]) is True

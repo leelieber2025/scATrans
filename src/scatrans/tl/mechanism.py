@@ -981,11 +981,25 @@ def program_mechanism(
                 sign_fg = np.sign(ds_fg)
                 sign_bg = np.sign(ds_bg)
             # Background |dS|-weighted transcriptional fraction phi_bg estimated on
-            # meaningfully changed background genes (|dS| >= 0.2); if background is
-            # unperturbed (all |dS| < 0.2), anchor at phi_bg = 1.0 (pure transcription).
-            bg_changed = np.isfinite(ds_bg) & np.isfinite(du_bg) & (np.abs(ds_bg) >= 0.2)
+            # genuinely perturbed background genes: when p_adj is available require
+            # padj < 0.05 and |dS| >= 0.2 (avoids estimating phi_bg from noise tails
+            # when program_restrict_to_selected=False); otherwise require |dS| >= 0.5
+            # in at least max(5, 5% of bg). Unperturbed backgrounds anchor at phi_bg = 1.0.
+            if "p_adj" in df.columns:
+                padj_bg = pd.to_numeric(df["p_adj"].loc[bg_idx], errors="coerce").to_numpy(float)
+                bg_changed = (
+                    np.isfinite(ds_bg)
+                    & np.isfinite(du_bg)
+                    & np.isfinite(padj_bg)
+                    & (padj_bg < 0.05)
+                    & (np.abs(ds_bg) >= 0.2)
+                )
+                min_bg_changed = 5
+            else:
+                bg_changed = np.isfinite(ds_bg) & np.isfinite(du_bg) & (np.abs(ds_bg) >= 0.5)
+                min_bg_changed = max(5, int(np.ceil(0.05 * len(ds_bg))))
             denom_bg = float(np.nansum(np.abs(ds_bg[bg_changed]))) if np.any(bg_changed) else 0.0
-            if int(np.sum(bg_changed)) >= 5 and denom_bg > 1e-8:
+            if int(np.sum(bg_changed)) >= min_bg_changed and denom_bg > 1e-8:
                 phi_bg_raw = float(np.nansum(sign_bg[bg_changed] * du_bg[bg_changed]) / denom_bg)
                 phi_bg_eff = float(np.clip(phi_bg_raw, 0.0, 1.5))
             else:
@@ -1461,6 +1475,9 @@ def program_mechanism_sample_level(
     min_genes: int = 5,
     min_cells: int = 10,
     min_counts: int = 100,
+    min_total_counts: int = 50,
+    min_unspliced_counts: int = 10,
+    min_spliced_counts: int = 20,
     alpha: float = 0.05,
     de: pd.DataFrame | None = None,
     logfc_col: str = "logFC",
@@ -1513,11 +1530,24 @@ def program_mechanism_sample_level(
 
     U = pb.layers["unspliced"]
     S = pb.layers["spliced"]
-    U_arr = np.asarray(U.toarray() if sparse.issparse(U) else U, dtype=float)
-    S_arr = np.asarray(S.toarray() if sparse.issparse(S) else S, dtype=float)
+    U_raw = np.asarray(U.toarray() if sparse.issparse(U) else U, dtype=float)
+    S_raw = np.asarray(S.toarray() if sparse.issparse(S) else S, dtype=float)
+    # Enforce the same per-gene U/S count minimums as active_score so U=0 genes do not
+    # produce false stabilization calls when S increases while log(U+0.5) stays constant.
+    u_tot_pb = np.nan_to_num(U_raw[t_mask | r_mask].sum(axis=0))
+    s_tot_pb = np.nan_to_num(S_raw[t_mask | r_mask].sum(axis=0))
+    valid_gene = (
+        (u_tot_pb + s_tot_pb >= float(min_total_counts))
+        & (u_tot_pb >= float(min_unspliced_counts))
+        & (s_tot_pb >= float(min_spliced_counts))
+    )
+
     if layer_size_factors:
-        U_arr = _normalize_layer_independently(U_arr)
-        S_arr = _normalize_layer_independently(S_arr)
+        U_arr = _normalize_layer_independently(U_raw)
+        S_arr = _normalize_layer_independently(S_raw)
+    else:
+        U_arr = U_raw
+        S_arr = S_raw
 
     pc = max(float(pseudocount), 1e-8)
     yU = np.log(np.maximum(U_arr, 0.0) + pc)
@@ -1543,10 +1573,13 @@ def program_mechanism_sample_level(
     rows: list[dict[str, Any]] = []
     for name, genes in gene_sets.items():
         uniq_genes = [str(g) for g in dict.fromkeys(genes)]
-        idx = var_names.get_indexer(uniq_genes)
-        idx = idx[idx >= 0]
+        idx_all = var_names.get_indexer(uniq_genes)
+        in_table_mask = idx_all >= 0
+        idx_present = idx_all[in_table_mask]
+        idx = idx_present[valid_gene[idx_present]]
         if idx.size < min_genes:
             continue
+        filtered_out = [str(var_names[i]) for i in idx_present if not valid_gene[i]]
         scores = np.nanmean(C[:, idx] * signs[idx][None, :], axis=1)
         st = scores[t_mask]
         sr = scores[r_mask]
@@ -1557,6 +1590,9 @@ def program_mechanism_sample_level(
             {
                 "program": name,
                 "n_genes": int(idx.size),
+                "n_genes_input": int(idx_present.size),
+                "n_genes_filtered": int(len(filtered_out)),
+                "filtered_genes": ",".join(filtered_out[:20]),
                 "n_target_samples": n_t,
                 "n_reference_samples": n_r,
                 "target_mean": float(np.nanmean(st)),
@@ -1571,6 +1607,9 @@ def program_mechanism_sample_level(
     cols = [
         "program",
         "n_genes",
+        "n_genes_input",
+        "n_genes_filtered",
+        "filtered_genes",
         "n_target_samples",
         "n_reference_samples",
         "target_mean",
