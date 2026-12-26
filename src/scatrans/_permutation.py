@@ -22,7 +22,7 @@ from ._utils import (
     _resolve_aligned_raw_counts,
     _score_direction_effect,
 )
-from ._velocity import _compute_velocity_delta
+from ._velocity import _compute_log_us_contrast, _compute_velocity_delta
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -270,6 +270,11 @@ def _single_permutation_task(
     paired_replicates: bool = False,
     velocity_source: str = "heuristic_global_ratio",
     min_counts_per_gene: int = 10,
+    residual_scale: str = "log",
+    layer_size_factors: bool = True,
+    valid_expr_override: np.ndarray | None = None,
+    min_u_counts: float = 10.0,
+    min_s_counts: float = 20.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """One permutation replicate.
 
@@ -376,19 +381,36 @@ def _single_permutation_task(
 
     t_mask = shuffled_labels == target_group
     r_mask = shuffled_labels == reference_group
-    delta_velocity, _, _gamma_ref, _ = _compute_perm_velocity_delta(
-        velocity_source=velocity_source,
-        uns_layer=uns_layer,
-        spl_layer=spl_layer,
-        t_mask=t_mask,
-        r_mask=r_mask,
-        prior_weight=prior_weight,
-        gamma_method=gamma_method,
-        eb_prior=eb_prior,
-    )
+    if residual_scale == "log":
+        lc = _compute_log_us_contrast(
+            uns_layer,
+            spl_layer,
+            t_mask,
+            r_mask,
+            is_pseudobulk=is_pseudobulk,
+            layer_size_factors=layer_size_factors,
+            min_u_counts=min_u_counts,
+            min_s_counts=min_s_counts,
+        )
+        delta_velocity = lc["log_us_ratio"]
+    else:
+        delta_velocity, _, _gamma_ref, _ = _compute_perm_velocity_delta(
+            velocity_source=velocity_source,
+            uns_layer=uns_layer,
+            spl_layer=spl_layer,
+            t_mask=t_mask,
+            r_mask=r_mask,
+            prior_weight=prior_weight,
+            gamma_method=gamma_method,
+            eb_prior=eb_prior,
+        )
 
     total_us_for_filter = np.asarray(total_us_for_filter)
-    valid_expr = total_us_for_filter >= min_total_counts
+    valid_expr = (
+        np.asarray(valid_expr_override, dtype=bool)
+        if valid_expr_override is not None
+        else (total_us_for_filter >= min_total_counts)
+    )
 
     # Use the shared bias correction (DRY). bias_correction setting is respected
     # so that permuted scores are comparable to the real run.
@@ -470,6 +492,10 @@ def run_permutation_test(
     valid_expr: np.ndarray | None = None,
     min_counts_per_gene: int = 10,
     n_distinct: float | None = None,
+    residual_scale: str = "log",
+    layer_size_factors: bool = True,
+    min_u_counts: float = 10.0,
+    min_s_counts: float = 20.0,
 ) -> tuple:
     """Run parallel permutation and return score/residual p-values and FDR arrays.
 
@@ -521,6 +547,11 @@ def run_permutation_test(
                 mixed_model_pval=mixed_model_pval,
                 paired_replicates=paired_replicates,
                 min_counts_per_gene=min_counts_per_gene,
+                residual_scale=residual_scale,
+                layer_size_factors=layer_size_factors,
+                valid_expr_override=valid_expr,
+                min_u_counts=min_u_counts,
+                min_s_counts=min_s_counts,
             )
             for i in range(n_perm)
         )

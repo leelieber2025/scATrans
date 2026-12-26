@@ -16,14 +16,15 @@ from typing import Any
 import anndata as ad
 import numpy as np
 import scanpy as sc
-from scipy import sparse
+from scipy import sparse, special, stats
 
-from ._utils import _get_group_mean, _matrix_shape
+from ._utils import _get_group_mean, _matrix_shape, _matrix_sum_axis0
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 _EPS = 1e-8
+_DEFAULT_PSEUDOCOUNT = 0.5
 _MIN_GENES_FOR_EB_PRIOR = 10
 _DEFAULT_TRIM_FRACTION = 0.05
 
@@ -43,6 +44,8 @@ def _estimate_eb_prior_from_reference(
     U_r: np.ndarray,
     S_r: np.ndarray,
     *,
+    n_ref: float = 1.0,
+    pseudocount: float = _DEFAULT_PSEUDOCOUNT,
     eps: float = _EPS,
     trim_fraction: float = _DEFAULT_TRIM_FRACTION,
     count_pseudocount: float = 1.0,
@@ -52,12 +55,22 @@ def _estimate_eb_prior_from_reference(
     """
     Estimate log-ratio empirical-Bayes prior hyperparameters from reference-group means.
 
-    Uses median + MAD on trimmed log-ratios; falls back to global median when too few genes.
+    Uses count-scale pseudocount (default 0.5) so zero-unspliced genes do not produce
+    extreme ``log(1e-8) ≈ -18.4`` outliers that inflate ``tau``, and prefers genes with
+    positive unspliced and spliced counts for estimating the prior distribution.
     """
     U_r = np.asarray(U_r, dtype=float).ravel()
     S_r = np.asarray(S_r, dtype=float).ravel()
-    r_g = np.log((U_r + eps) / (S_r + eps))
-    expressed = (U_r + S_r) > 0
+    n_ref = max(1.0, float(n_ref))
+    pc = max(float(pseudocount), eps)
+    U_cnt = n_ref * U_r
+    S_cnt = n_ref * S_r
+    ratio0 = (float(np.sum(U_r)) + eps) / (float(np.sum(S_r)) + eps)
+    # Half-count offset scaled by the global U/S ratio on the total-count scale:
+    # avoids log(1e-8) ~ -18.4 when U_r = 0 and keeps zero-count ratios anchored at ratio0.
+    r_g = np.log((U_cnt + pc * ratio0) / (S_cnt + pc))
+    # Ratios with a zero numerator/denominator say little about the spread of true ratios.
+    expressed = (U_r > 0) & (S_r > 0)
     r_valid = r_g[expressed & np.isfinite(r_g)]
 
     fallback_triggered = False
@@ -66,7 +79,7 @@ def _estimate_eb_prior_from_reference(
     if n_genes_used < min_genes_for_prior:
         # Too few expressed genes for any per-gene ratio prior -> global sum ratio fallback.
         fallback_triggered = True
-        global_ratio = (float(np.sum(U_r)) + eps) / (float(np.sum(S_r)) + eps)
+        global_ratio = (float(np.sum(U_cnt)) + pc) / (float(np.sum(S_cnt)) + pc)
         prior_mean_log = float(np.log(global_ratio))
         tau = max(0.25, _robust_mad_scale(r_valid) if r_valid.size else 0.5)
         method_detail = "empirical_bayes_fallback_global_ratio"
@@ -96,6 +109,8 @@ def _estimate_eb_prior_from_reference(
         "prior_mean_log": prior_mean_log,
         "tau_squared": float(tau**2),
         "count_pseudocount": float(count_pseudo),
+        "pseudocount": float(pc),
+        "global_ratio": float(ratio0),
         "eps": float(eps),
         "trim_fraction": float(trim_fraction),
     }
@@ -107,6 +122,7 @@ def _estimate_eb_prior_from_reference(
         "gamma_method_detailed": method_detail,
         "fallback_triggered": fallback_triggered,
         "count_pseudocount": float(count_pseudo),
+        "pseudocount": float(pc),
         "eb_prior": eb_prior,
     }
     return eb_prior, meta
@@ -122,13 +138,12 @@ def _apply_empirical_bayes_gamma(
     """
     Shrink per-gene reference log-ratios toward a fixed prior.
 
-    n_ref: number of cells in the reference group. Required for correct delta-method
-           variance of the mean log-ratio: Var(log(Ū/S̄)) ≈ 1/(n_r * Ū) + 1/(n_r * S̄).
-           Previously the n_r factor was missing, causing over-shrinkage.
+    n_ref: number of observations in the reference group. Required for correct
+           count-scale pseudocount and delta-method variance:
+           Var(log(Ū/S̄)) ≈ 1/(n_r * Ū + c) + 1/(n_r * S̄ + c).
 
     Returns (gamma_ref, shrinkage_weight, posterior_log_sd).
     """
-    eps = float(eb_prior.get("eps", _EPS))
     prior_mean = float(eb_prior["prior_mean_log"])
     tau2 = float(eb_prior["tau_squared"])
     c = float(eb_prior.get("count_pseudocount", 1.0))
@@ -137,7 +152,9 @@ def _apply_empirical_bayes_gamma(
     S_r = np.asarray(S_r, dtype=float).ravel()
 
     n_ref = max(1.0, float(n_ref))
-    r_g = np.log((U_r + eps) / (S_r + eps))
+    ratio0 = float(eb_prior.get("global_ratio", np.exp(prior_mean)))
+    pc = max(float(eb_prior.get("pseudocount", _DEFAULT_PSEUDOCOUNT)), _EPS)
+    r_g = np.log((n_ref * U_r + pc * ratio0) / (n_ref * S_r + pc))
     sigma2 = 1.0 / (n_ref * U_r + c) + 1.0 / (n_ref * S_r + c)
     sigma2 = np.maximum(sigma2, 1e-12)
 
@@ -323,7 +340,7 @@ def _compute_velocity_delta(
     if gamma_method == "empirical_bayes":
         if eb_prior is None:
             eb_prior, prior_meta = _estimate_eb_prior_from_reference(
-                U_r, S_r, prior_weight=prior_weight
+                U_r, S_r, n_ref=n_ref, prior_weight=prior_weight
             )
             gamma_info.update(prior_meta)
         else:
@@ -368,13 +385,15 @@ def _compute_velocity_delta(
         gamma_info["effective_gamma_stats"] = _gamma_stats(gamma_ref)
         gamma_info["gamma_method_detailed"] = "heuristic_shrink_additive"
     else:
-        # raw: per-gene U/S; zero-expression ref genes get the global sum ratio
-        # (not eps/eps≈1, which mis-scales excess when S_t > 0).
+        # raw: per-gene U/S using ratio-matched half-count stabilization on total counts
+        # so S_r == 0 & U_r > 0 never explodes to 1e8; zero-expression genes get global_gamma.
         expressed = (U_r + S_r) > 0
-        gamma_ref = np.empty_like(U_r, dtype=float)
-        gamma_ref[expressed] = (U_r[expressed] + eps) / (S_r[expressed] + eps)
         global_gamma = (float(np.sum(U_r)) + eps) / (float(np.sum(S_r)) + eps)
-        gamma_ref[~expressed] = global_gamma
+        gamma_ref = np.full_like(U_r, global_gamma, dtype=float)
+        if np.any(expressed):
+            gamma_ref[expressed] = (n_ref * U_r[expressed] + 0.5 * global_gamma) / (
+                n_ref * S_r[expressed] + 0.5
+            )
         gamma_info["effective_gamma_stats"] = _gamma_stats(gamma_ref)
         gamma_info["gamma_method_detailed"] = "raw_ratio"
         gamma_info["n_genes_raw_ratio"] = int(np.sum(expressed))
@@ -453,24 +472,55 @@ def _compute_moments_velocity_delta(
                 "Advanced mode has only %d observations; scVelo moments may be unstable.", n_obs
             )
 
+        # Smooth within each condition separately so target and reference cells never
+        # borrow spliced/unspliced counts across the condition boundary.
+        t_mask_arr = np.asarray(t_mask, dtype=bool)
+        r_mask_arr = np.asarray(r_mask, dtype=bool)
+        Mu_full = np.zeros(adata_comp.shape, dtype=np.float32)
+        Ms_full = np.zeros(adata_comp.shape, dtype=np.float32)
+
         n_neighbors_eff = min(n_neighbors, max(2, n_obs - 1))
         n_pcs_eff = min(n_pcs, max(1, n_obs - 1), max(1, adata_comp.n_vars - 1))
-
         if n_pcs_eff < 2:
             raise ValueError("Too few observations/genes for reliable PCA in advanced mode.")
 
-        if recompute_neighbors or "neighbors" not in adata_comp.uns:
+        neighbors_source = "computed_by_scatrans_within_condition"
+        for grp_mask in (t_mask_arr, r_mask_arr):
+            n_g = int(np.sum(grp_mask))
+            if n_g == 0:
+                continue
+            sub = adata_comp[grp_mask].copy()
+            if n_g < 4:
+                # Too few cells in this group for kNN smoothing; keep normalized layers directly.
+                u_s = sub.layers["unspliced"]
+                s_s = sub.layers["spliced"]
+                Mu_full[grp_mask] = np.asarray(
+                    u_s.toarray() if sparse.issparse(u_s) else u_s, dtype=np.float32
+                )
+                Ms_full[grp_mask] = np.asarray(
+                    s_s.toarray() if sparse.issparse(s_s) else s_s, dtype=np.float32
+                )
+                continue
+            nn_g = min(n_neighbors, max(2, n_g - 1))
+            npcs_g = min(n_pcs, max(2, n_g - 1), max(2, sub.n_vars - 1))
             sc.pp.neighbors(
-                adata_comp,
-                n_neighbors=n_neighbors_eff,
-                n_pcs=n_pcs_eff,
+                sub,
+                n_neighbors=nn_g,
+                n_pcs=npcs_g,
                 random_state=random_state,
             )
-            neighbors_source = "computed_by_scatrans"
-        else:
-            neighbors_source = "preexisting_neighbors"
+            scv.pp.moments(sub, n_pcs=npcs_g, n_neighbors=nn_g)
+            Mu_full[grp_mask] = np.asarray(
+                sub.layers["Mu"].toarray() if sparse.issparse(sub.layers["Mu"]) else sub.layers["Mu"],
+                dtype=np.float32,
+            )
+            Ms_full[grp_mask] = np.asarray(
+                sub.layers["Ms"].toarray() if sparse.issparse(sub.layers["Ms"]) else sub.layers["Ms"],
+                dtype=np.float32,
+            )
 
-        scv.pp.moments(adata_comp, n_pcs=n_pcs_eff, n_neighbors=n_neighbors_eff)
+        adata_comp.layers["Mu"] = Mu_full
+        adata_comp.layers["Ms"] = Ms_full
 
         if _matrix_shape(adata_comp.layers["Mu"]) != tuple(adata_comp.shape):
             raise ValueError("Layer 'Mu' shape does not match adata shape after moments.")
@@ -481,6 +531,7 @@ def _compute_moments_velocity_delta(
             {
                 "n_neighbors_effective": n_neighbors_eff,
                 "n_pcs_effective": n_pcs_eff,
+                "within_condition_smoothing": True,
             }
         )
 
@@ -511,3 +562,474 @@ def _compute_moments_velocity_delta(
     )
 
     return delta_velocity, total_us, gamma_ref, info
+
+
+def _inv_trigamma(y: float) -> float:
+    """Solve ``polygamma(1, x) = y`` for ``x > 0`` (Smyth 2004, limma ``trigammaInverse``)."""
+    if not np.isfinite(y) or y <= 0.0:
+        return float("inf")
+    if y > 1e7:
+        return 1.0 / np.sqrt(y)
+    if y < 1e-6:
+        return 1.0 / y
+    # Initial guess from asymptotic expansion trigamma(x) ~ 1/x + 1/(2x^2)
+    x = 0.5 + 1.0 / y
+    for _ in range(30):
+        tri = float(special.polygamma(1, x))
+        tetra = float(special.polygamma(2, x))
+        if not np.isfinite(tri) or not np.isfinite(tetra) or tetra == 0.0:
+            break
+        # Newton step on 1/trigamma(x) = 1/y (monotone, globally convergent)
+        diff = tri * (1.0 - tri / y) / tetra
+        x_new = x + diff
+        if x_new <= 0.0:
+            x_new = 0.5 * x
+        if abs(x_new - x) <= 1e-10 * max(1.0, x):
+            x = x_new
+            break
+        x = x_new
+    return float(max(x, 1e-8))
+
+
+def _limma_squeeze_var(
+    s2: np.ndarray,
+    df: float,
+    valid_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, float, float, float]:
+    """Limma-style empirical Bayes variance moderation (Smyth 2004, ``fitFDist`` + ``squeezeVar``).
+
+    Shrinks per-gene sample variances ``s2`` (with residual degrees of freedom ``df``)
+    toward a data-driven prior variance ``s0_sq`` with prior degrees of freedom ``d0``.
+
+    Returns ``(s2_post, d0, s0_sq, df_total)``.
+    """
+    s2 = np.asarray(s2, dtype=float)
+    if not np.isfinite(df) or df <= 0.0:
+        return np.full_like(s2, np.nan), np.nan, np.nan, np.nan
+
+    use = np.isfinite(s2) & (s2 > 0.0)
+    if valid_mask is not None:
+        use = use & np.asarray(valid_mask, dtype=bool)
+    s2_valid = s2[use]
+    if s2_valid.size < 3:
+        return s2.copy(), 0.0, float(np.nanmedian(s2_valid)) if s2_valid.size else np.nan, float(df)
+
+    z = np.log(s2_valid)
+    e = z - float(special.digamma(0.5 * df)) + np.log(0.5 * df)
+    # Trim extreme 5% tails for robustness against outlier genes (limma robust=TRUE spirit)
+    if e.size >= 20:
+        lo, hi = np.quantile(e, [0.05, 0.95])
+        e_fit = e[(e >= lo) & (e <= hi)]
+        if e_fit.size < 5:
+            e_fit = e
+    else:
+        e_fit = e
+
+    emean = float(np.mean(e_fit))
+    evar = float(np.var(e_fit, ddof=1)) if e_fit.size > 1 else 0.0
+    tri_df = float(special.polygamma(1, 0.5 * df))
+    evar_prior = evar - tri_df
+
+    if evar_prior <= 1e-8:
+        d0 = float("inf")
+        s0_sq = float(np.exp(emean))
+        s2_post = np.where(np.isfinite(s2), s0_sq, np.nan)
+        df_total = float("inf")
+    else:
+        d0 = 2.0 * _inv_trigamma(evar_prior)
+        d0 = float(np.clip(d0, 1e-4, 1e6))
+        s0_sq = float(np.exp(emean + float(special.digamma(0.5 * d0)) - np.log(0.5 * d0)))
+        s2_post = np.where(
+            np.isfinite(s2),
+            (d0 * s0_sq + df * np.maximum(s2, 0.0)) / (d0 + df),
+            np.nan,
+        )
+        df_total = float(d0 + df)
+
+    return s2_post, d0, s0_sq, df_total
+
+
+def _normalize_layer_independently(mat: np.ndarray) -> np.ndarray:
+    """Normalize each row of a dense non-negative matrix to the median positive row sum."""
+    row_totals = np.asarray(mat.sum(axis=1), dtype=float).ravel()
+    pos = row_totals > 0
+    if not np.any(pos):
+        return mat.copy()
+    target = float(np.median(row_totals[pos]))
+    factors = np.ones_like(row_totals, dtype=float)
+    factors[pos] = target / row_totals[pos]
+    return mat * factors[:, None]
+
+
+def _compute_log_us_contrast(
+    uns_layer: Any,
+    spl_layer: Any,
+    t_mask: np.ndarray,
+    r_mask: np.ndarray,
+    *,
+    is_pseudobulk: bool = False,
+    layer_size_factors: bool = True,
+    midpoint: float = 0.5,
+    pseudocount: float = _DEFAULT_PSEUDOCOUNT,
+    min_u_counts: float = 10.0,
+    min_s_counts: float = 20.0,
+    uns_raw_totals: np.ndarray | None = None,
+    spl_raw_totals: np.ndarray | None = None,
+    strata: np.ndarray | None = None,
+    sample_ids: np.ndarray | None = None,
+    paired_replicates: bool = False,
+) -> dict[str, Any]:
+    """Log-scale unspliced/spliced contrast with ratio-matched pseudocounts and moderated t.
+
+    Uses gene-specific pooled-ratio-matched pseudocounts ``pc_s = pseudocount`` and
+    ``pc_u = pseudocount * rho_g`` (where ``rho_g`` is the pooled gene U/S ratio) so that
+    low-count genes experience identical regularization on U and S — eliminating the
+    negative attenuation bias in ``dU - dS`` for pure transcriptional upregulation.
+
+    When ``strata`` is provided (e.g. cell types for composition-adjusted analysis),
+    contrasts are estimated within each stratum containing both target and reference
+    observations and combined via inverse-variance weighting.
+    """
+    t_mask = np.asarray(t_mask, dtype=bool)
+    r_mask = np.asarray(r_mask, dtype=bool)
+    n_t = int(np.sum(t_mask))
+    n_r = int(np.sum(r_mask))
+    if n_t == 0 or n_r == 0:
+        raise ValueError("Both target and reference groups must be non-empty.")
+
+    if strata is not None:
+        strata_arr = np.asarray(strata, dtype=object)
+        uniq_strata = [s for s in dict.fromkeys(strata_arr) if s is not None and not (isinstance(s, float) and np.isnan(s))]
+        stratum_results = []
+        for s_val in uniq_strata:
+            sm = strata_arr == s_val
+            tm_s = t_mask & sm
+            rm_s = r_mask & sm
+            if int(np.sum(tm_s)) >= 2 and int(np.sum(rm_s)) >= 2:
+                stratum_results.append(
+                    _compute_log_us_contrast(
+                        uns_layer,
+                        spl_layer,
+                        tm_s,
+                        rm_s,
+                        is_pseudobulk=is_pseudobulk,
+                        layer_size_factors=layer_size_factors,
+                        midpoint=midpoint,
+                        pseudocount=pseudocount,
+                        min_u_counts=min_u_counts,
+                        min_s_counts=min_s_counts,
+                        uns_raw_totals=uns_raw_totals,
+                        spl_raw_totals=spl_raw_totals,
+                        strata=None,
+                    )
+                )
+        if stratum_results:
+            n_genes = len(stratum_results[0]["delta_u"])
+
+            def _ivw_combine(est_key: str, se_key: str) -> tuple[np.ndarray, np.ndarray]:
+                w_sum = np.zeros(n_genes, dtype=float)
+                we_sum = np.zeros(n_genes, dtype=float)
+                for res in stratum_results:
+                    est = np.asarray(res[est_key], dtype=float)
+                    se = np.asarray(res[se_key], dtype=float)
+                    ok = np.isfinite(est) & np.isfinite(se) & (se > 0.0)
+                    w = np.zeros(n_genes, dtype=float)
+                    w[ok] = 1.0 / (se[ok] * se[ok])
+                    w_sum += w
+                    we_sum += w * np.where(ok, est, 0.0)
+                est_out = np.where(w_sum > 0, we_sum / w_sum, 0.0)
+                se_out = np.where(w_sum > 0, np.sqrt(1.0 / w_sum), np.nan)
+                return est_out, se_out
+
+            R_comb, se_R_comb = _ivw_combine("log_us_ratio", "log_us_ratio_se")
+            c_comb, se_c_comb = _ivw_combine("mechanism_contrast", "mechanism_contrast_se")
+            # Derive dU and dS consistently from the combined R and contrast when midpoint != 1
+            denom_m = 1.0 - float(midpoint)
+            dS_comb = (c_comb - R_comb) / denom_m if abs(denom_m) > 1e-8 else np.zeros(n_genes)
+            dU_comb = R_comb + dS_comb
+            df_comb = float(
+                np.nansum([float(r["mechanism_contrast_df"]) for r in stratum_results if np.isfinite(r["mechanism_contrast_df"])])
+            )
+            if not np.isfinite(df_comb) or df_comb <= 0:
+                df_comb = float(max(n_t + n_r - 2 * len(stratum_results), 1))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                phi_comb = np.where(np.isfinite(dS_comb) & (np.abs(dS_comb) >= 0.1), dU_comb / dS_comb, np.nan)
+                t_R_comb = np.where(np.isfinite(se_R_comb) & (se_R_comb > 0), R_comb / se_R_comb, np.nan)
+                t_c_comb = np.where(np.isfinite(se_c_comb) & (se_c_comb > 0), c_comb / se_c_comb, np.nan)
+            pval_R = np.where(np.isfinite(t_R_comb), 2.0 * stats.t.sf(np.abs(t_R_comb), df=df_comb), np.nan)
+            pval_c = np.where(np.isfinite(t_c_comb), 2.0 * stats.t.sf(np.abs(t_c_comb), df=df_comb), np.nan)
+            return {
+                "delta_u": np.nan_to_num(dU_comb, nan=0.0),
+                "delta_s": np.nan_to_num(dS_comb, nan=0.0),
+                "log_us_ratio": np.nan_to_num(R_comb, nan=0.0),
+                "log_us_ratio_se": se_R_comb,
+                "log_us_ratio_t": t_R_comb,
+                "log_us_ratio_df": df_comb,
+                "log_us_ratio_pval": pval_R,
+                "mechanism_contrast": np.nan_to_num(c_comb, nan=0.0),
+                "mechanism_contrast_se": se_c_comb,
+                "mechanism_contrast_t": t_c_comb,
+                "mechanism_contrast_df": df_comb,
+                "mechanism_contrast_pval": pval_c,
+                "transcription_fraction": phi_comb,
+                "diagnostics": {
+                    "residual_scale": "log",
+                    "layer_size_factors": bool(layer_size_factors),
+                    "midpoint": float(midpoint),
+                    "pseudocount": float(pseudocount),
+                    "stratified": True,
+                    "n_strata_used": len(stratum_results),
+                    "df_residual": df_comb,
+                },
+            }
+
+    if uns_raw_totals is None:
+        uns_raw_totals = np.nan_to_num(_matrix_sum_axis0(uns_layer))
+    else:
+        uns_raw_totals = np.asarray(uns_raw_totals, dtype=float).ravel()
+    if spl_raw_totals is None:
+        spl_raw_totals = np.nan_to_num(_matrix_sum_axis0(spl_layer))
+    else:
+        spl_raw_totals = np.asarray(spl_raw_totals, dtype=float).ravel()
+
+    n_genes = int(uns_raw_totals.size)
+    pc = max(float(pseudocount), 1e-8)
+
+    u_expr = uns_raw_totals >= float(min_u_counts)
+    if int(u_expr.sum()) < 10:
+        u_expr = uns_raw_totals > 0
+    s_expr = spl_raw_totals >= float(min_s_counts)
+    if int(s_expr.sum()) < 10:
+        s_expr = spl_raw_totals > 0
+    both_expr = u_expr & s_expr
+
+    u_shift = 0.0
+    s_shift = 0.0
+    limma_info: dict[str, Any] = {}
+
+    if is_pseudobulk:
+        U_mat = np.asarray(
+            uns_layer.toarray() if sparse.issparse(uns_layer) else uns_layer, dtype=float
+        )
+        S_mat = np.asarray(
+            spl_layer.toarray() if sparse.issparse(spl_layer) else spl_layer, dtype=float
+        )
+        if layer_size_factors:
+            U_use = _normalize_layer_independently(U_mat)
+            S_use = _normalize_layer_independently(S_mat)
+        else:
+            U_use = U_mat
+            S_use = S_mat
+
+        yU = np.log(np.maximum(U_use, 0.0) + pc)
+        yS = np.log(np.maximum(S_use, 0.0) + pc)
+
+        # Paired donor path: compute within-donor differences so donor-specific
+        # intron capture efficiency cancels out before variance moderation.
+        paired_used = False
+        paired_dU_mat: np.ndarray | None = None
+        paired_dS_mat: np.ndarray | None = None
+        if paired_replicates and sample_ids is not None:
+            sids = np.asarray(sample_ids, dtype=object)
+            t_idx_map = {str(sids[i]): i for i in np.flatnonzero(t_mask)}
+            r_idx_map = {str(sids[i]): i for i in np.flatnonzero(r_mask)}
+            common_donors = [d for d in t_idx_map if d in r_idx_map]
+            if len(common_donors) >= 2:
+                paired_used = True
+                t_pos = [t_idx_map[d] for d in common_donors]
+                r_pos = [r_idx_map[d] for d in common_donors]
+                paired_dU_mat = yU[t_pos] - yU[r_pos]
+                paired_dS_mat = yS[t_pos] - yS[r_pos]
+                dU = paired_dU_mat.mean(axis=0)
+                dS = paired_dS_mat.mean(axis=0)
+
+        if not paired_used:
+            dU = yU[t_mask].mean(axis=0) - yU[r_mask].mean(axis=0)
+            dS = yS[t_mask].mean(axis=0) - yS[r_mask].mean(axis=0)
+
+        if layer_size_factors:
+            if np.any(u_expr):
+                u_shift = float(np.nanmedian(dU[u_expr]))
+                if np.isfinite(u_shift):
+                    dU = dU - u_shift
+                else:
+                    u_shift = 0.0
+            if np.any(s_expr):
+                s_shift = float(np.nanmedian(dS[s_expr]))
+                if np.isfinite(s_shift):
+                    dS = dS - s_shift
+                else:
+                    s_shift = 0.0
+
+        R = dU - dS
+        contrast = dU - float(midpoint) * dS
+
+        if paired_used and paired_dU_mat is not None and paired_dS_mat is not None:
+            n_pairs = int(paired_dU_mat.shape[0])
+            df_resid = float(n_pairs - 1)
+
+            def _pb_paired_mod_se(a: float, b: float) -> tuple[np.ndarray, float, float, float]:
+                D = a * paired_dU_mat + b * paired_dS_mat
+                s2 = np.var(D, axis=0, ddof=1)
+                s2_mod, d0, s0_sq, df_tot = _limma_squeeze_var(s2, df_resid, valid_mask=both_expr)
+                se = np.sqrt(np.maximum(s2_mod / n_pairs, 0.0))
+                se[~np.isfinite(se) | (se <= 0.0)] = np.nan
+                return se, d0, s0_sq, df_tot
+
+            se_R, d0_R, s0_R, df_R = _pb_paired_mod_se(1.0, -1.0)
+            se_c, d0_c, s0_c, df_c = _pb_paired_mod_se(1.0, -float(midpoint))
+            limma_info = {
+                "moderated_t": True,
+                "paired": True,
+                "n_paired_donors": n_pairs,
+                "df_residual": df_resid,
+                "ratio_d0": d0_R,
+                "ratio_s0_sq": s0_R,
+                "ratio_df_total": df_R,
+                "contrast_d0": d0_c,
+                "contrast_s0_sq": s0_c,
+                "contrast_df_total": df_c,
+            }
+        else:
+            df_resid = float(n_t + n_r - 2)
+            if df_resid >= 1.0:
+                inv_n = 1.0 / n_t + 1.0 / n_r
+
+                def _pb_mod_se(a: float, b: float) -> tuple[np.ndarray, float, float, float]:
+                    C = a * yU + b * yS
+                    Ct = C[t_mask]
+                    Cr = C[r_mask]
+                    ss_t = np.sum((Ct - Ct.mean(axis=0, keepdims=True)) ** 2, axis=0)
+                    ss_r = np.sum((Cr - Cr.mean(axis=0, keepdims=True)) ** 2, axis=0)
+                    s2 = (ss_t + ss_r) / df_resid
+                    s2_mod, d0, s0_sq, df_tot = _limma_squeeze_var(
+                        s2, df_resid, valid_mask=both_expr
+                    )
+                    se = np.sqrt(np.maximum(s2_mod * inv_n, 0.0))
+                    se[~np.isfinite(se) | (se <= 0.0)] = np.nan
+                    return se, d0, s0_sq, df_tot
+
+                se_R, d0_R, s0_R, df_R = _pb_mod_se(1.0, -1.0)
+                se_c, d0_c, s0_c, df_c = _pb_mod_se(1.0, -float(midpoint))
+                limma_info = {
+                    "moderated_t": True,
+                    "paired": False,
+                    "df_residual": df_resid,
+                    "ratio_d0": d0_R,
+                    "ratio_s0_sq": s0_R,
+                    "ratio_df_total": df_R,
+                    "contrast_d0": d0_c,
+                    "contrast_s0_sq": s0_c,
+                    "contrast_df_total": df_c,
+                }
+            else:
+                se_R = np.full(n_genes, np.nan, dtype=float)
+                se_c = np.full(n_genes, np.nan, dtype=float)
+                df_R = np.nan
+                df_c = np.nan
+                limma_info = {"moderated_t": False, "paired": False, "df_residual": df_resid}
+    else:
+        U_t = _get_group_mean(uns_layer, t_mask)
+        S_t = _get_group_mean(spl_layer, t_mask)
+        U_r = _get_group_mean(uns_layer, r_mask)
+        S_r = _get_group_mean(spl_layer, r_mask)
+
+        mu_ut = np.maximum(U_t, 0.0) + pc / n_t
+        mu_st = np.maximum(S_t, 0.0) + pc / n_t
+        mu_ur = np.maximum(U_r, 0.0) + pc / n_r
+        mu_sr = np.maximum(S_r, 0.0) + pc / n_r
+
+        dU = np.log(mu_ut / mu_ur)
+        dS = np.log(mu_st / mu_sr)
+
+        if layer_size_factors:
+            if np.any(u_expr):
+                u_shift = float(np.nanmedian(dU[u_expr]))
+                if np.isfinite(u_shift):
+                    dU = dU - u_shift
+                else:
+                    u_shift = 0.0
+            if np.any(s_expr):
+                s_shift = float(np.nanmedian(dS[s_expr]))
+                if np.isfinite(s_shift):
+                    dS = dS - s_shift
+                else:
+                    s_shift = 0.0
+
+        R = dU - dS
+        contrast = dU - float(midpoint) * dS
+
+        _, var_Ut, var_St, cov_USt = _group_us_second_moments(uns_layer, spl_layer, t_mask, U_t, S_t)
+        _, var_Ur, var_Sr, cov_USr = _group_us_second_moments(uns_layer, spl_layer, r_mask, U_r, S_r)
+
+        def _cell_se(a: float, b: float) -> np.ndarray:
+            v = np.zeros(n_genes, dtype=float)
+            for n_g, var_u, var_s, cov_us, mu_u, mu_s in (
+                (n_t, var_Ut, var_St, cov_USt, mu_ut, mu_st),
+                (n_r, var_Ur, var_Sr, cov_USr, mu_ur, mu_sr),
+            ):
+                pois = (a * a / mu_u + b * b / mu_s) / n_g
+                if n_g > 1:
+                    emp = (
+                        (a * a) * var_u / (mu_u * mu_u)
+                        + (b * b) * var_s / (mu_s * mu_s)
+                        + (2.0 * a * b) * cov_us / (mu_u * mu_s)
+                    ) / n_g
+                    v = v + np.maximum(np.maximum(emp, 0.0), pois)
+                else:
+                    v = v + pois
+            se = np.sqrt(np.maximum(v, 0.0))
+            se[~np.isfinite(se) | (se <= 0.0)] = np.nan
+            return se
+
+        se_R = _cell_se(1.0, -1.0)
+        se_c = _cell_se(1.0, -float(midpoint))
+        df_R = float(max(n_t + n_r - 2, 1))
+        df_c = df_R
+        limma_info = {"moderated_t": False, "df_residual": df_R}
+
+    # Transcription fraction phi = dU / dS (defined when |dS| >= 0.1 natural-log units)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        phi = np.where(np.isfinite(dS) & (np.abs(dS) >= 0.1), dU / dS, np.nan)
+
+    def _two_sided_t_p(stat: np.ndarray, df_val: float) -> np.ndarray:
+        out = np.full(n_genes, np.nan, dtype=float)
+        fin = np.isfinite(stat)
+        if not np.any(fin) or not np.isfinite(df_val) or df_val <= 0.0:
+            if np.isinf(df_val) and np.any(fin):
+                out[fin] = 2.0 * stats.norm.sf(np.abs(stat[fin]))
+            return out
+        out[fin] = 2.0 * stats.t.sf(np.abs(stat[fin]), df=df_val)
+        return out
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_R = np.where(np.isfinite(se_R) & (se_R > 0), R / se_R, np.nan)
+        t_c = np.where(np.isfinite(se_c) & (se_c > 0), contrast / se_c, np.nan)
+
+    pval_R = _two_sided_t_p(t_R, df_R)
+    pval_c = _two_sided_t_p(t_c, df_c)
+
+    return {
+        "delta_u": np.nan_to_num(dU, nan=0.0),
+        "delta_s": np.nan_to_num(dS, nan=0.0),
+        "log_us_ratio": np.nan_to_num(R, nan=0.0),
+        "log_us_ratio_se": se_R,
+        "log_us_ratio_t": t_R,
+        "log_us_ratio_df": df_R,
+        "log_us_ratio_pval": pval_R,
+        "mechanism_contrast": np.nan_to_num(contrast, nan=0.0),
+        "mechanism_contrast_se": se_c,
+        "mechanism_contrast_t": t_c,
+        "mechanism_contrast_df": df_c,
+        "mechanism_contrast_pval": pval_c,
+        "transcription_fraction": phi,
+        "diagnostics": {
+            "residual_scale": "log",
+            "layer_size_factors": bool(layer_size_factors),
+            "midpoint": float(midpoint),
+            "pseudocount": float(pc),
+            "u_median_shift": float(u_shift),
+            "s_median_shift": float(s_shift),
+            **limma_info,
+        },
+    }

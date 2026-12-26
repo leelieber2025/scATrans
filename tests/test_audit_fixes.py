@@ -278,7 +278,7 @@ def _make_us_adata(
 
 
 def test_cell_level_default_empirical_bayes_no_intrinsic_ratio_bias():
-    """Cell-level default uses empirical_bayes and does not call intrinsic U/S ratio as mechanism."""
+    """Cell-level default uses empirical_bayes and does not call intrinsic U/S ratio as stabilization."""
     adata = _make_us_adata(n_cells_per_group=150, n_genes=200, co_scale_factor=3.0, seed=0)
     res = scat.partition_de_by_mechanism(
         adata,
@@ -290,11 +290,12 @@ def test_cell_level_default_empirical_bayes_no_intrinsic_ratio_bias():
     assert res.meta["gamma_method"] == "empirical_bayes"
     gt = res.gene_table
     low_q = gt.loc[[f"G{j}" for j in range(0, 50, 2)], "mechanism_class"]
-    high_q = gt.loc[[f"G{j}" for j in range(150, 200, 2)], "mechanism_class"]
-    assert (high_q == "transcription-driven").mean() < 0.25
-    assert (low_q == "stabilization-driven").mean() < 0.25
-    up_null = gt.loc[[f"G{j}" for j in range(0, 200, 2)], "mechanism_class"]
-    hard_rate = up_null.isin(["transcription-driven", "stabilization-driven"]).mean()
+    # Pure steady-state 3x transcription (even on low intrinsic-ratio genes) must NOT be called stabilization
+    assert (low_q == "stabilization-driven").mean() < 0.05
+    # Truly unchanged genes (odd indices): under 50% genome-wide 3x upregulation,
+    # median-centering shifts them slightly; verify low false stabilization and < 0.25 hard rate.
+    true_null = gt.loc[[f"G{j}" for j in range(1, 200, 2)], "mechanism_class"]
+    hard_rate = true_null.isin(["transcription-driven", "stabilization-driven"]).mean()
     assert hard_rate < 0.25
 
 
@@ -309,6 +310,7 @@ def test_partition_exposes_gamma_method_and_detects_true_mechanisms():
         target_group="Disease",
         reference_group="Control",
         gamma_method="empirical_bayes",
+        residual_scale="linear",
         logfc_cutoff=0.2,
     )
     assert res_eb.meta["gamma_method"] == "empirical_bayes"
@@ -471,7 +473,8 @@ def test_partition_external_de_dataframe_sets_active_score_nan_and_comet_plot_fa
     assert res.gene_table["active_score"].isna().all()
     fig, _ax, plot_df = scat.pl.comet_plot(res.gene_table, show=False, return_data=True)
     plt.close(fig)
-    assert len(plot_df) == adata.n_vars
+    assert len(plot_df) == int(res.gene_table["valid_expr"].sum())
+    assert len(plot_df) > 0
 
 
 def test_pseudoreplication_warning_accurate_when_fallback_or_missing():

@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-26
+
+### Fixed (statistics & scientific methodology)
+
+- **Log-scale U/S contrast & layer-specific normalization** (`_velocity.py`, `active.py`, `mechanism.py`, `partition.py`, `_permutation.py`):
+  - Replaced the abundance-dependent linear residual with a scale-free log-scale U/S contrast (`delta_u`, `delta_s`, `log_us_ratio = dU - dS`, `mechanism_contrast = dU - 0.5*dS`, `transcription_fraction = dU/dS`) using Haldane–Anscombe `0.5` count stabilization.
+  - Added independent layer-specific normalization (`layer_size_factors=True` by default) to remove between-group and inter-sample unspliced-fraction shifts.
+  - Fixed the `transcription-driven` zero point (`dU - 0.5*dS` instead of `dU - dS`), recovering steady-state transcriptional upregulation and extending the same framework symmetrically to downregulated genes (`transcription-driven` / `destabilization-driven`).
+  - `transcription_support` is now in log2 effect-size units (invariant to gene abundance and cell count), and `mechanism_confidence` is BH-FDR calibrated (`(1 - fdr) * reliability`).
+- **EB & raw zero-count explosion fix & pseudobulk defaults** (`_velocity.py`, `active.py`, `pipeline.py`, `partition.py`):
+  - Applied count-scale ratio-matched half-count offset (`0.5 * ratio0 / 0.5`) in `empirical_bayes` (and `raw`) gamma estimation and restricted EB prior estimation to `U > 0 & S > 0` genes, eliminating `S_r == 0` gamma explosions.
+  - Switched pseudobulk default `gamma_method` to `"empirical_bayes"`, added Smyth (2004) limma-style moderated $t$-tests (`_limma_squeeze_var`) with Student-$t$ critical values, and added paired-donor within-donor differencing (`paired_replicates=True`).
+  - Changed pseudobulk DE default `pb_use_total_for_x` to `False` (mature `spliced` layer only, avoiding `S + U` logFC dilution for stabilization-driven genes).
+  - Enforced separate minimum count thresholds for both `U` (`min_unspliced_counts=10`) and `S` (`min_spliced_counts=20`); failing genes are marked `valid_expr=False` / `unknown`.
+- **Program-level inference & permutation calibration** (`mechanism.py`, `calibration.py`):
+  - Added $O(nm)$ CAMERA inter-gene correlation and variance inflation factor (`inter_gene_cor`, `vif`) to `program_mechanism` and `program_mechanism_induction_matched`, plus OLS-vs-nearest discordance warnings (`methods_concordant`).
+  - Added `program_mechanism_sample_level` (per-sample program scores) and `program_mechanism_bootstrap` (within-condition bootstrap CIs and p-values valid under DE).
+  - Fixed `program_mechanism_permutation_calibrated` when sample names repeat across conditions (`rep1/rep2/rep3`) under `paired_replicates=False` by pinning composite `condition::sample` IDs.
+- **QC, kb-python, advanced smoothing, stratification, count splitting & bundled gene lengths** (`qc.py`, `active.py`, `partition.py`, `nascent.py`, `data/*.parquet`):
+  - `regime_diagnosis` now restricts to contrast cells only, flags between-group and inter-sample unspliced-fraction imbalance, and incorporates per-gene count-depth reliability (`count_reliability`).
+  - Auto-detected kb-python layers now use `mature + ambiguous` as `spliced` (`kb_include_ambiguous=True`).
+  - `mode="advanced"` kNN moments smoothing now runs within each condition separately.
+  - Added `stratify_by` (inverse-variance stratified contrasts for cell-composition control), `count_split=True` (independent binomial splitting for DE vs mechanism), and `post_stimulation_hours` (ODE pulse-attenuation identifiability diagnostics).
+  - Fixed `de_reproducible` in `nascent_activity_score` to compare each fold against held-out cells.
+  - Regenerated bundled gene feature parquet tables (`human_GRCh38_2024A`, `mouse_2020A`, `Mus_musculus.GRCm39.115`) with proper exon-interval union lengths.
+
 ## [0.12.0] - 2026-12-23
 
 ### Fixed (statistics; some results will change)

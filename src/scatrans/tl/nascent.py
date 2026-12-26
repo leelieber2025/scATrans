@@ -134,13 +134,14 @@ def nascent_activity_score(
         - ``nascent_poisson_z`` — variance-stabilized nascent increase as a two-sample
           Poisson / conditional-binomial score ``(U_t - n*f) / sqrt(n*f*(1-f) + 1)``,
           ``n = U_t + U_r``, ``f`` = target depth-exposure fraction
-          ``tot_t / (tot_t + tot_r)``. Symmetric and bounded (a gene absent in the
-          reference does not get an unbounded z). The active-transcription signal
-          (higher = more nascent gain).
+          ``tot_t / (tot_t + tot_r)``. **Ranking score only**: pools across cells/donors
+          and ignores inter-donor variance, so do not interpret it as a calibrated
+          donor-level z-score or p-value.
         - ``dlog_unspliced`` / ``dlog_spliced`` — CPM log fold-changes (diagnostic).
-        - ``de_reproducible`` — bool: the spliced fold-change keeps its sign across all
-          reproducibility folds (proxy-independent DE-false-positive flag).
-        - ``de_repro_frac`` — fraction of folds agreeing with the overall spliced sign.
+        - ``de_reproducible`` — bool: each fold's spliced fold-change keeps the same sign
+          as the **held-out (out-of-fold)** cells across all folds (avoids self-inclusion
+          inflation).
+        - ``de_repro_frac`` — fraction of folds agreeing with the held-out spliced sign.
     """
     if n_splits < 1:
         raise ValueError(f"n_splits must be >= 1, got {n_splits}")
@@ -208,15 +209,15 @@ def nascent_activity_score(
     dlog_u = _dlog(Ut, Ur)
     dlog_s = _dlog(St, Sr)
 
-    # DE reproducibility from the SPLICED signal only (proxy-independent). A DE false
-    # positive does not keep its spliced fold-change sign across independent folds.
+    # DE reproducibility from the SPLICED signal only (proxy-independent). Compare each
+    # fold against the HELD-OUT (out-of-fold) cells so a fold is never validated against
+    # a total that includes itself.
     rng = np.random.default_rng(random_state)
     samp = adata.obs[sample_col].to_numpy() if sample_col is not None else None
     ti = np.where(mt)[0]
     ri = np.where(mr)[0]
     ft = _fold_labels(n_t, samp[mt] if samp is not None else None, n_splits, rng)
     fr = _fold_labels(n_r, samp[mr] if samp is not None else None, n_splits, rng)
-    overall_sign = np.sign(dlog_s)
     agree = np.zeros(adata.n_vars, dtype=float)
     used = 0
     for k in range(n_splits):
@@ -226,12 +227,19 @@ def nascent_activity_score(
         rmask[ri[fr == k]] = True
         if not tmask.any() or not rmask.any():
             continue
+        if n_splits >= 2:
+            t_oof = mt & ~tmask
+            r_oof = mr & ~rmask
+            if not t_oof.any() or not r_oof.any():
+                continue
+            ref_sign = np.sign(_dlog(_col_sum(S, t_oof), _col_sum(S, r_oof)))
+        else:
+            ref_sign = np.sign(dlog_s)
         dls_k = _dlog(_col_sum(S, tmask), _col_sum(S, rmask))
-        agree += (np.sign(dls_k) == overall_sign).astype(float)
+        agree += ((np.sign(dls_k) == ref_sign) & (ref_sign != 0)).astype(float)
         used += 1
     repro_frac = agree / used if used else np.full(adata.n_vars, np.nan)
-    # a flat gene (overall spliced dlog == 0) has no reproducible direction — do not
-    # let sign==0 matches count as "reproducible" (the flag is a directional DE check).
+    overall_sign = np.sign(dlog_s)
     reproducible = (
         (repro_frac >= 1.0) & (overall_sign != 0) if used else np.zeros(adata.n_vars, dtype=bool)
     )

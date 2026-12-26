@@ -32,6 +32,8 @@ from scipy import stats
 from .._utils import (
     LEGACY_VELOCITY_RESIDUAL_COL,
     UNSPLICED_EXCESS_RESIDUAL_COL,
+    _normalize_group_label,
+    _pseudobulk_with_layers,
 )
 from .bias import RESID_COL as ABNORM_RESID_COL
 
@@ -42,6 +44,9 @@ SUPPORT_COL = "transcription_support"
 CLASS_COL = "mechanism_class"
 CONF_COL = "mechanism_confidence"
 INDUCTION_CONFOUND_COL = "induction_confounded"
+CONTRAST_COL = "mechanism_contrast"
+CONTRAST_SE_COL = "mechanism_contrast_se"
+CONTRAST_DF_COL = "mechanism_contrast_df"
 
 _PROGRAM_MECHANISM_COLUMNS = [
     "program",
@@ -157,6 +162,62 @@ def _expressed_mask(df: pd.DataFrame) -> np.ndarray | None:
     return mask if mask.any() else None
 
 
+def _identifiability_assessment(post_stimulation_hours: float | None) -> dict[str, Any]:
+    """Assess single-snapshot pulse-attenuation identifiability from post-stimulation time.
+
+    Under a 2-compartment RNA ODE (dU/dt = alpha(t) - beta*U, dS/dt = beta*U - gamma*S),
+    sustained transcriptional induction always satisfies phi = dU/dS >= 1 for all t > 0
+    and is never misclassified as stabilization. The true single-snapshot confound is an
+    attenuated transcriptional pulse that turned off before sampling while stable spliced
+    mRNA remained elevated (phi -> 0).
+    """
+    if post_stimulation_hours is None:
+        return {
+            "post_stimulation_hours": None,
+            "window": "unspecified",
+            "pulse_attenuation_risk": "unknown",
+            "sustained_induction_confounded": False,
+            "note": (
+                "Single-snapshot U/S contrasts cannot distinguish sustained stabilization "
+                "from an attenuated transcriptional pulse that shut off prior to sampling "
+                "(sustained induction always has phi >= 1). Provide post_stimulation_hours "
+                "or multi-timepoint data to assess pulse-attenuation risk."
+            ),
+        }
+    h = float(post_stimulation_hours)
+    if not np.isfinite(h) or h < 0.0:
+        raise ValueError("post_stimulation_hours must be a finite non-negative number or None")
+    if h < 1.0:
+        window = "early (<1h)"
+        risk = "low"
+        note = (
+            f"Sampling at {h:.2g}h post-stimulation is in the early window: pulse attenuation "
+            "is unlikely for most transcripts."
+        )
+    elif h <= 2.0:
+        window = "intermediate (1-2h)"
+        risk = "moderate"
+        note = (
+            f"Sampling at {h:.2g}h post-stimulation is in the intermediate window: rapid "
+            "immediate-early transcriptional pulses may begin attenuating (phi -> 0)."
+        )
+    else:
+        window = "late (>2h)"
+        risk = "high"
+        note = (
+            f"Sampling at {h:.2g}h post-stimulation is in the late single-snapshot window: "
+            "transcriptional pulses that shut off earlier are indistinguishable from "
+            "stabilization (phi ~ 0). Confirm with multi-timepoint data or metabolic labeling."
+        )
+    return {
+        "post_stimulation_hours": h,
+        "window": window,
+        "pulse_attenuation_risk": risk,
+        "sustained_induction_confounded": False,
+        "note": note,
+    }
+
+
 def annotate_mechanism_class(
     results: pd.DataFrame,
     *,
@@ -166,10 +227,12 @@ def annotate_mechanism_class(
     preset: str | None = None,
     se_col: str | None = "unspliced_excess_se",
     uncertainty_z_threshold: float | None = 1.96,
+    classify_downregulated: bool = True,
+    post_stimulation_hours: float | None = None,
     reliability: float = 1.0,
     suppress_hard_labels_when_unreliable: bool = True,
     min_reliability_for_hard_labels: float = _DEFAULT_MIN_RELIABILITY_FOR_HARD_LABELS,
-    flag_induction_confound: bool = True,
+    flag_induction_confound: bool | None = None,
     induction_confound_quantile: float = 0.90,
     induction_confound_penalty: str = "graded",
     induction_logfc_floor: float = 1.0,
@@ -290,93 +353,191 @@ def annotate_mechanism_class(
     if not 0.0 < induction_confound_quantile < 1.0:
         raise ValueError("induction_confound_quantile must be in (0, 1)")
 
-    rc = _pick_residual_col(results, residual_col)
+    identifiability = _identifiability_assessment(post_stimulation_hours)
     df = results if inplace else results.copy()
-    resid = pd.to_numeric(df[rc], errors="coerce").to_numpy(float)
     expressed = _expressed_mask(df)
-    support = _robust_z(resid, expressed)
-    df[SUPPORT_COL] = support
 
-    # Missing/NaN logFC is neither up nor down (stays "unknown"); only a finite
-    # negative logFC is a down-regulated gene. When no logFC column exists, treat
-    # all genes as up-regulated (the validated contrast).
+    # Use the log-scale mechanism contrast (dU - midpoint*dS) with Student-t / moderated-t
+    # gating whenever available and no legacy/abnorm residual override was requested.
+    use_log_contrast = (
+        residual_col is None
+        and CONTRAST_COL in df.columns
+        and CONTRAST_SE_COL in df.columns
+        and ABNORM_RESID_COL not in df.columns
+    )
+
+    if flag_induction_confound is None:
+        # In the new log-contrast path, |logFC| top-10% does not capture pulse attenuation
+        # (sustained induction has phi >= 1); default off while preserving legacy default True.
+        flag_induction_confound_eff = not use_log_contrast
+    else:
+        flag_induction_confound_eff = bool(flag_induction_confound)
+
+    # Direction (up / down) from logFC (preferred) or delta_s.
     if logfc_col in df.columns:
         lfc = pd.to_numeric(df[logfc_col], errors="coerce").to_numpy(float)
-        up = lfc > 0
-        down = lfc < 0
+        up = np.isfinite(lfc) & (lfc > 0)
+        down = np.isfinite(lfc) & (lfc < 0)
+    elif use_log_contrast and "delta_s" in df.columns:
+        lfc = pd.to_numeric(df["delta_s"], errors="coerce").to_numpy(float) / np.log(2.0)
+        up = np.isfinite(lfc) & (lfc > 0)
+        down = np.isfinite(lfc) & (lfc < 0)
     else:
+        lfc = np.ones(len(df), dtype=float)
         up = np.ones(len(df), bool)
         down = np.zeros(len(df), bool)
-    finite = np.isfinite(support)
-    label = np.full(len(df), "unknown", dtype=object)
-    label[finite & down] = "unclassified_down"
-    up_ok = finite & up
-    label[up_ok & (support >= class_threshold)] = "transcription-driven"
-    label[up_ok & (support <= -class_threshold)] = "stabilization-driven"
-    label[up_ok & (np.abs(support) < class_threshold)] = "ambiguous"
 
-    # Uncertainty gate: relative MAD standardization always produces O(1) z-scores even
-    # when U/S did not change (pure sampling noise). When per-gene residual SE is available
-    # (in raw residual units), require raw_residual / SE, signed by the label's direction,
-    # >= uncertainty_z_threshold before assigning a hard label. Genes with NaN/non-positive SE are demoted to ambiguous rather
-    # than bypassing the gate. When residual_col is abundance-normalized (abnorm), use the
-    # matched raw residual column for the numerator so units agree; otherwise skip with a
-    # warning if no unit-matched residual column exists.
     n_demoted_by_uncertainty = 0
     uncertainty_gate_skipped_reason: str | None = None
     uncertainty_conf_scale: np.ndarray | None = None
-    if (
-        uncertainty_z_threshold is not None
-        and uncertainty_z_threshold > 0
-        and se_col is not None
-        and se_col in df.columns
-    ):
-        raw_resid_for_se: np.ndarray | None = None
-        if rc in (UNSPLICED_EXCESS_RESIDUAL_COL, LEGACY_VELOCITY_RESIDUAL_COL):
-            raw_resid_for_se = resid
-        elif UNSPLICED_EXCESS_RESIDUAL_COL in df.columns:
-            raw_resid_for_se = pd.to_numeric(
-                df[UNSPLICED_EXCESS_RESIDUAL_COL], errors="coerce"
-            ).to_numpy(float)
-        elif LEGACY_VELOCITY_RESIDUAL_COL in df.columns:
-            raw_resid_for_se = pd.to_numeric(
-                df[LEGACY_VELOCITY_RESIDUAL_COL], errors="coerce"
-            ).to_numpy(float)
+    effective_t_crit: float | None = None
+    effective_df: float | None = None
+
+    if use_log_contrast:
+        rc = CONTRAST_COL
+        contrast = pd.to_numeric(df[CONTRAST_COL], errors="coerce").to_numpy(float)
+        se_c = pd.to_numeric(df[CONTRAST_SE_COL], errors="coerce").to_numpy(float)
+        dir_sign = np.where(up, 1.0, np.where(down, -1.0, np.nan))
+        signed_contrast = dir_sign * contrast
+        # Continuous support in log2 units (>0 transcription-driven, <0 stability-driven)
+        support = signed_contrast / np.log(2.0)
+        if expressed is not None:
+            support = np.where(expressed, support, np.nan)
+        df[SUPPORT_COL] = support
+
+        # Convert nominal z-threshold to Student-t critical value at effective df
+        if CONTRAST_DF_COL in df.columns:
+            df_vals = pd.to_numeric(df[CONTRAST_DF_COL], errors="coerce").to_numpy(float)
+            fin_df = df_vals[np.isfinite(df_vals) & (df_vals > 0)]
+            if fin_df.size:
+                effective_df = float(np.median(fin_df))
+            elif np.any(np.isinf(df_vals)):
+                effective_df = float("inf")
+
+        if uncertainty_z_threshold is not None and uncertainty_z_threshold > 0:
+            z_eff = float(uncertainty_z_threshold)
+            if preset == "high_precision" and uncertainty_z_threshold == 1.96:
+                z_eff = 2.5758293035489004  # two-sided alpha = 0.01
+            alpha_equiv = float(2.0 * stats.norm.sf(z_eff))
+            if effective_df is not None and np.isfinite(effective_df) and effective_df > 0:
+                effective_t_crit = float(stats.t.ppf(1.0 - 0.5 * alpha_equiv, df=effective_df))
+            else:
+                effective_t_crit = z_eff
         else:
-            uncertainty_gate_skipped_reason = "residual_unit_mismatch"
-            logger.warning(
-                "annotate_mechanism_class: skipping uncertainty gate because residual_col=%r "
-                "is not in the same units as %r and no raw residual column is present.",
-                rc,
-                se_col,
-            )
+            effective_t_crit = 0.0
 
-        if raw_resid_for_se is not None:
-            se = pd.to_numeric(df[se_col], errors="coerce").to_numpy(float)
-            se_valid = np.isfinite(se) & (se > 0) & np.isfinite(raw_resid_for_se)
-            z_unc = np.full(len(df), np.nan, dtype=float)
-            # Signed by the label's direction. The null stays residual = 0 (no change in
-            # U relative to S), but |residual| alone let a significantly negative residual
-            # confirm a "transcription-driven" call when the genome-wide median is below it.
-            z_unc[se_valid] = np.sign(support[se_valid]) * raw_resid_for_se[se_valid] / se[se_valid]
-            hard_mask = (label == "transcription-driven") | (label == "stabilization-driven")
-            demote = hard_mask & (~se_valid | (z_unc < uncertainty_z_threshold))
-            n_demoted_by_uncertainty = int(demote.sum())
-            if n_demoted_by_uncertainty > 0:
-                label[demote] = "ambiguous"
-            # Discount confidence proportionally to min(1, |z| / threshold); NaN/invalid SE -> 0.
-            uncertainty_conf_scale = np.zeros(len(df), dtype=float)
-            uncertainty_conf_scale[se_valid] = np.clip(
-                z_unc[se_valid] / float(uncertainty_z_threshold), 0.0, 1.0
-            )
+        finite = np.isfinite(support)
+        se_valid = np.isfinite(se_c) & (se_c > 0) & finite
+        t_stat = np.full(len(df), np.nan, dtype=float)
+        t_stat[se_valid] = signed_contrast[se_valid] / se_c[se_valid]
 
-    # Low reliability: do not assign transcription- or stabilization-driven labels.
+        label = np.full(len(df), "unknown", dtype=object)
+        active_dir = finite & (up | down) if classify_downregulated else (finite & up)
+        if not classify_downregulated:
+            label[finite & down] = "unclassified_down"
+        label[active_dir] = "ambiguous"
+
+        sig_txn = active_dir & se_valid & (t_stat > effective_t_crit)
+        sig_stab = active_dir & se_valid & (t_stat < -effective_t_crit)
+        label[sig_txn] = "transcription-driven"
+        label[sig_stab & up] = "stabilization-driven"
+        label[sig_stab & down] = "destabilization-driven"
+
+        classified_mask = active_dir
+        # Calibrated confidence from two-sided Student-t p-values & BH-FDR across classified genes
+        p_t = np.full(len(df), np.nan, dtype=float)
+        if np.any(se_valid):
+            if effective_df is not None and np.isfinite(effective_df) and effective_df > 0:
+                p_t[se_valid] = 2.0 * stats.t.sf(np.abs(t_stat[se_valid]), df=effective_df)
+            else:
+                p_t[se_valid] = 2.0 * stats.norm.sf(np.abs(t_stat[se_valid]))
+        fdr_t = np.full(len(df), np.nan, dtype=float)
+        p_fin_mask = classified_mask & np.isfinite(p_t)
+        if np.any(p_fin_mask):
+            pf = p_t[p_fin_mask]
+            order = np.argsort(pf)
+            ranked = pf[order]
+            m = len(pf)
+            fdr_sorted = np.minimum.accumulate((ranked * m / np.arange(1, m + 1))[::-1])[::-1]
+            fdr_vals = np.empty(m, dtype=float)
+            fdr_vals[order] = np.clip(fdr_sorted, 0.0, 1.0)
+            fdr_t[p_fin_mask] = fdr_vals
+        df["mechanism_contrast_fdr"] = fdr_t
+        conf = np.zeros(len(df), dtype=float)
+        conf[p_fin_mask] = np.clip(1.0 - fdr_t[p_fin_mask], 0.0, 1.0) * reliability
+        conf[~classified_mask] = np.nan
+    else:
+        rc = _pick_residual_col(results, residual_col)
+        resid = pd.to_numeric(df[rc], errors="coerce").to_numpy(float)
+        support = _robust_z(resid, expressed)
+        df[SUPPORT_COL] = support
+
+        finite = np.isfinite(support)
+        label = np.full(len(df), "unknown", dtype=object)
+        label[finite & down] = "unclassified_down"
+        up_ok = finite & up
+        classified_mask = up_ok
+        label[up_ok & (support >= class_threshold)] = "transcription-driven"
+        label[up_ok & (support <= -class_threshold)] = "stabilization-driven"
+        label[up_ok & (np.abs(support) < class_threshold)] = "ambiguous"
+
+        if (
+            uncertainty_z_threshold is not None
+            and uncertainty_z_threshold > 0
+            and se_col is not None
+            and se_col in df.columns
+        ):
+            raw_resid_for_se: np.ndarray | None = None
+            if rc in (UNSPLICED_EXCESS_RESIDUAL_COL, LEGACY_VELOCITY_RESIDUAL_COL):
+                raw_resid_for_se = resid
+            elif UNSPLICED_EXCESS_RESIDUAL_COL in df.columns:
+                raw_resid_for_se = pd.to_numeric(
+                    df[UNSPLICED_EXCESS_RESIDUAL_COL], errors="coerce"
+                ).to_numpy(float)
+            elif LEGACY_VELOCITY_RESIDUAL_COL in df.columns:
+                raw_resid_for_se = pd.to_numeric(
+                    df[LEGACY_VELOCITY_RESIDUAL_COL], errors="coerce"
+                ).to_numpy(float)
+            else:
+                uncertainty_gate_skipped_reason = "residual_unit_mismatch"
+                logger.warning(
+                    "annotate_mechanism_class: skipping uncertainty gate because residual_col=%r "
+                    "is not in the same units as %r and no raw residual column is present.",
+                    rc,
+                    se_col,
+                )
+
+            if raw_resid_for_se is not None:
+                se = pd.to_numeric(df[se_col], errors="coerce").to_numpy(float)
+                se_valid = np.isfinite(se) & (se > 0) & np.isfinite(raw_resid_for_se)
+                z_unc = np.full(len(df), np.nan, dtype=float)
+                z_unc[se_valid] = (
+                    np.sign(support[se_valid]) * raw_resid_for_se[se_valid] / se[se_valid]
+                )
+                hard_mask = (label == "transcription-driven") | (label == "stabilization-driven")
+                demote = hard_mask & (~se_valid | (z_unc < uncertainty_z_threshold))
+                n_demoted_by_uncertainty = int(demote.sum())
+                if n_demoted_by_uncertainty > 0:
+                    label[demote] = "ambiguous"
+                uncertainty_conf_scale = np.zeros(len(df), dtype=float)
+                uncertainty_conf_scale[se_valid] = np.clip(
+                    z_unc[se_valid] / float(uncertainty_z_threshold), 0.0, 1.0
+                )
+
+        conf = np.clip(np.abs(support) / (class_threshold + 1.0), 0.0, 1.0) * reliability
+        if uncertainty_conf_scale is not None:
+            conf = conf * uncertainty_conf_scale
+        conf[~classified_mask] = np.nan
+
+    # Low reliability: do not assign hard mechanism labels.
     n_hard_suppressed = 0
     hard_suppressed = bool(
         suppress_hard_labels_when_unreliable and reliability < min_reliability_for_hard_labels
     )
     if hard_suppressed:
-        hard = (label == "transcription-driven") | (label == "stabilization-driven")
+        hard = np.isin(
+            label, ("transcription-driven", "stabilization-driven", "destabilization-driven")
+        )
         n_hard_suppressed = int(hard.sum())
         label[hard] = "ambiguous"
         logger.info(
@@ -390,29 +551,14 @@ def annotate_mechanism_class(
 
     df[CLASS_COL] = label
 
-    # confidence: how far past the threshold, squashed to (0,1], times reliability
-    # and discounted by min(1, |z_unc| / uncertainty_z_threshold) when uncertainty gating ran.
-    conf = np.clip(np.abs(support) / (class_threshold + 1.0), 0.0, 1.0) * reliability
-    if uncertainty_conf_scale is not None:
-        conf = conf * uncertainty_conf_scale
-    conf[~up_ok] = np.nan
-
-    # Induction-confound flag: strong induction inflates FALSE stabilization at a
-    # snapshot (mature accumulates -> residual down), so a high-induction stabilization
-    # call is single-snapshot non-identifiable. Mark it and discount its confidence;
-    # never relabel, never use nascent z (axes stay decoupled). See docstring.
+    # Legacy induction-confound flag (opt-in for log-contrast mode; kept for backward compat).
     confounded = np.zeros(len(df), bool)
     n_confounded = 0
-    if flag_induction_confound and logfc_col in df.columns:
+    if flag_induction_confound_eff and logfc_col in df.columns:
         absfc = np.abs(lfc)
         is_stab = label == "stabilization-driven"
-        # Reference population that sets the induction scale = significant induced
-        # genes (the DE program). Restricting to padj-significant genes is essential:
-        # ranking against ALL |logFC|>=floor genes lets noisy low-expression genes
-        # with huge non-significant fold-changes inflate the tail and hide the truly
-        # extreme (e.g. ISG15). A gene's percentile is its |logFC| ECDF against that
-        # reference distribution, so genes outside the reference are still scored.
-        ref = up_ok & np.isfinite(absfc) & (absfc >= induction_logfc_floor)
+        up_ok_flag = np.isfinite(support) & up
+        ref = up_ok_flag & np.isfinite(absfc) & (absfc >= induction_logfc_floor)
         if padj_col in df.columns:
             padj = pd.to_numeric(df[padj_col], errors="coerce").to_numpy(float)
             ref = ref & np.isfinite(padj) & (padj < induction_padj_cutoff)
@@ -430,7 +576,7 @@ def annotate_mechanism_class(
                 else:
                     r = np.clip((pct - q) / (0.99 - q), 0.0, 1.0)
                 pen = np.where(in_zone, 1.0 - 0.7 * r, 1.0)
-            else:  # "smooth": thresholdless quadratic ramp from the reference median
+            else:
                 ramp = np.clip((pct - 0.5) / 0.5, 0.0, 1.0)
                 pen = np.where(is_stab & np.isfinite(pct), 1.0 - 0.7 * ramp**2, 1.0)
             pen = np.where(np.isfinite(pen), pen, 1.0)
@@ -441,9 +587,13 @@ def annotate_mechanism_class(
 
     counts = pd.Series(label).value_counts().to_dict()
     diagnostics = {
+        "mode": "log_contrast" if use_log_contrast else "legacy_residual",
         "residual_col": rc,
         "class_threshold": class_threshold,
         "uncertainty_z_threshold": uncertainty_z_threshold,
+        "effective_t_critical": effective_t_crit,
+        "effective_df": effective_df,
+        "classify_downregulated": bool(classify_downregulated),
         "n_demoted_by_uncertainty": n_demoted_by_uncertainty,
         "uncertainty_gate_skipped_reason": uncertainty_gate_skipped_reason,
         "preset": preset,
@@ -453,11 +603,12 @@ def annotate_mechanism_class(
         "hard_labels_suppressed": hard_suppressed,
         "n_hard_labels_suppressed": n_hard_suppressed,
         "class_counts": counts,
-        "n_classified": int(up_ok.sum()),
-        "flag_induction_confound": bool(flag_induction_confound),
+        "n_classified": int(classified_mask.sum()),
+        "flag_induction_confound": bool(flag_induction_confound_eff),
         "induction_confound_penalty": induction_confound_penalty,
         "induction_confound_quantile": induction_confound_quantile,
         "n_induction_confounded": n_confounded,
+        "identifiability": identifiability,
     }
     logger.info(
         "mechanism annotation (support=%s, thr=%.2f, preset=%s, reliability=%.2f): %s",
@@ -522,6 +673,114 @@ def threshold_sensitivity(
     return pd.DataFrame(rows)
 
 
+def _estimate_inter_gene_cor(
+    adata: Any,
+    genes: Sequence[str],
+    *,
+    groupby: str | None = None,
+    target_group: str | None = None,
+    reference_group: str | None = None,
+    sample_col: str | None = None,
+    midpoint: float = 0.5,
+) -> float:
+    """Estimate average pairwise inter-gene correlation (CAMERA, Wu & Smyth 2012) in O(n*m).
+
+    Uses within-group residualized per-observation ``log(U + 0.5) - midpoint * log(S + 0.5)``
+    (aggregated to pseudobulk when ``sample_col`` has >= 4 samples). For column-standardized
+    residuals ``Z`` (mean 0, unit variance across ``n`` observations):
+
+        rho_bar = (Var(sum_g Z_g) - m) / (m * (m - 1))
+
+    which equals the exact mean of all m*(m-1)/2 pairwise Pearson correlations.
+    """
+    from scipy import sparse
+
+    var_names = pd.Index(adata.var_names)
+    idx = var_names.get_indexer([str(g) for g in genes])
+    idx = idx[idx >= 0]
+    if idx.size < 2:
+        return 0.0
+
+    # Restrict to contrast groups when provided
+    obs_mask = np.ones(adata.n_obs, dtype=bool)
+    group_arr: np.ndarray | None = None
+    if groupby is not None and groupby in adata.obs.columns:
+        norm = adata.obs[groupby].map(_normalize_group_label).to_numpy()
+        if target_group is not None and reference_group is not None:
+            t_norm = _normalize_group_label(target_group)
+            r_norm = _normalize_group_label(reference_group)
+            obs_mask = (norm == t_norm) | (norm == r_norm)
+            group_arr = norm[obs_mask]
+        else:
+            group_arr = norm
+
+    if int(np.sum(obs_mask)) < 4:
+        return 0.0
+
+    sub = adata[obs_mask, idx]
+    if (
+        sample_col is not None
+        and sample_col in sub.obs.columns
+        and groupby is not None
+        and groupby in sub.obs.columns
+    ):
+        try:
+            pb = _pseudobulk_with_layers(
+                sub,
+                sample_col=sample_col,
+                groupby=groupby,
+                layers=[ly for ly in ("spliced", "unspliced") if ly in sub.layers],
+                min_cells=1,
+                min_counts=1,
+            )
+            if pb.n_obs >= 4:
+                sub = pb
+                group_arr = pb.obs[groupby].map(_normalize_group_label).to_numpy()
+        except Exception:
+            pass
+
+    if "unspliced" in sub.layers and "spliced" in sub.layers:
+        U = sub.layers["unspliced"]
+        S = sub.layers["spliced"]
+        U_arr = np.asarray(U.toarray() if sparse.issparse(U) else U, dtype=float)
+        S_arr = np.asarray(S.toarray() if sparse.issparse(S) else S, dtype=float)
+        X = np.log(np.maximum(U_arr, 0.0) + 0.5) - float(midpoint) * np.log(
+            np.maximum(S_arr, 0.0) + 0.5
+        )
+    else:
+        M = sub.X
+        X = np.asarray(M.toarray() if sparse.issparse(M) else M, dtype=float)
+
+    n_obs = X.shape[0]
+    if n_obs < 4:
+        return 0.0
+
+    # Residualize group means so condition differences do not inflate within-group correlation
+    if group_arr is not None and len(group_arr) == n_obs:
+        X = X.copy()
+        for g_val in pd.unique(group_arr):
+            gm = group_arr == g_val
+            if int(np.sum(gm)) > 0:
+                X[gm] -= np.nanmean(X[gm], axis=0, keepdims=True)
+        n_groups = len(pd.unique(group_arr))
+        df_eff = max(n_obs - n_groups, 1)
+    else:
+        X = X - np.nanmean(X, axis=0, keepdims=True)
+        df_eff = max(n_obs - 1, 1)
+
+    X = np.nan_to_num(X, nan=0.0)
+    sd = np.sqrt(np.sum(X * X, axis=0) / df_eff)
+    good = np.isfinite(sd) & (sd > 1e-12)
+    m = int(np.sum(good))
+    if m < 2:
+        return 0.0
+    Z = X[:, good] / sd[good]
+    row_sum = Z.sum(axis=1)
+    var_sum = float(np.sum(row_sum * row_sum) / df_eff)
+    rho_bar = (var_sum - m) / (m * (m - 1.0))
+    return float(np.clip(rho_bar, -1.0 / max(m - 1, 1), 1.0))
+
+
 def program_mechanism(
     results: pd.DataFrame,
     gene_sets: Mapping[str, Sequence[str]],
@@ -532,6 +791,12 @@ def program_mechanism(
     restrict_index: Sequence[str] | None = None,
     alpha: float = 0.05,
     exclude_other_programs: bool = True,
+    adata: Any | None = None,
+    groupby: str | None = None,
+    target_group: str | None = None,
+    reference_group: str | None = None,
+    sample_col: str | None = None,
+    inter_gene_cor: float | None = None,
 ) -> pd.DataFrame:
     """THRESHOLD-FREE program-level transcription-vs-stabilization inference.
 
@@ -634,18 +899,51 @@ def program_mechanism(
             bg = s.loc[universe.difference(in_set)].to_numpy(float)
         if len(bg) == 0:
             continue
-        U, p = stats.mannwhitneyu(fg, bg, alternative="two-sided")
+        use_camera = (adata is not None) or (inter_gene_cor is not None)
         fg_mean, bg_mean = float(np.mean(fg)), float(np.mean(bg))
-        rows.append(
-            {
-                "program": name,
-                "n_genes": int(n),
-                "mean_support": fg_mean,
-                "bg_mean_support": bg_mean,
-                "U": float(U),
-                "p_value": float(p),
-            }
-        )
+        U, p_mw = stats.mannwhitneyu(fg, bg, alternative="two-sided")
+        row_rec: dict[str, Any] = {
+            "program": name,
+            "n_genes": int(n),
+            "mean_support": fg_mean,
+            "bg_mean_support": bg_mean,
+            "U": float(U),
+            "p_value": float(p_mw),
+        }
+        if use_camera:
+            if inter_gene_cor is not None:
+                rho = float(inter_gene_cor)
+            else:
+                rho = _estimate_inter_gene_cor(
+                    adata,
+                    list(in_set),
+                    groupby=groupby,
+                    target_group=target_group,
+                    reference_group=reference_group,
+                    sample_col=sample_col,
+                )
+            vif = 1.0 + (n - 1.0) * max(0.0, rho)
+            n_bg = len(bg)
+            df_cam = n + n_bg - 2
+            if df_cam >= 1:
+                ss_fg = float(np.sum((fg - fg_mean) ** 2))
+                ss_bg = float(np.sum((bg - bg_mean) ** 2))
+                sp = np.sqrt(max((ss_fg + ss_bg) / df_cam, 0.0))
+                se_cam = sp * np.sqrt(vif / n + 1.0 / n_bg)
+                if np.isfinite(se_cam) and se_cam > 0:
+                    t_cam = (fg_mean - bg_mean) / se_cam
+                    p_cam = float(2.0 * stats.t.sf(abs(t_cam), df=df_cam))
+                else:
+                    t_cam = np.nan
+                    p_cam = 1.0
+            else:
+                t_cam = np.nan
+                p_cam = 1.0
+            row_rec["inter_gene_cor"] = float(rho)
+            row_rec["vif"] = float(vif)
+            row_rec["camera_t"] = float(t_cam) if np.isfinite(t_cam) else np.nan
+            row_rec["p_value"] = float(p_cam)
+        rows.append(row_rec)
     out = pd.DataFrame(rows)
     if out.empty:
         return pd.DataFrame(columns=_PROGRAM_MECHANISM_COLUMNS)
@@ -714,6 +1012,12 @@ def program_mechanism_induction_matched(
     winsorize_support_pct: tuple[float, float] = (1.0, 99.0),
     nearest_k: int = 5,
     methods: Sequence[str] = ("regression", "nearest"),
+    adata: Any | None = None,
+    groupby: str | None = None,
+    target_group: str | None = None,
+    reference_group: str | None = None,
+    sample_col: str | None = None,
+    inter_gene_cor: float | None = None,
 ) -> pd.DataFrame:
     """Induction-controlled program mechanism tests (preferred for claims).
 
@@ -838,11 +1142,33 @@ def program_mechanism_induction_matched(
             if is_prog.sum() >= min_genes and (~is_prog).sum() >= 3:
                 X = np.column_stack([np.ones(len(uni)), L, is_prog.astype(float)])
                 beta, se, pval = _ols_coef_se_p(X, S)
+                se_prog = float(se[2])
+                p_prog = float(pval[2])
+                if (adata is not None) or (inter_gene_cor is not None):
+                    rho = (
+                        float(inter_gene_cor)
+                        if inter_gene_cor is not None
+                        else _estimate_inter_gene_cor(
+                            adata,
+                            list(in_set),
+                            groupby=groupby,
+                            target_group=target_group,
+                            reference_group=reference_group,
+                            sample_col=sample_col,
+                        )
+                    )
+                    vif = 1.0 + (n - 1.0) * max(0.0, rho)
+                    se_prog = se_prog * float(np.sqrt(vif))
+                    dof_reg = max(int(len(uni) - X.shape[1]), 1)
+                    if np.isfinite(se_prog) and se_prog > 0:
+                        p_prog = float(2.0 * stats.t.sf(abs(float(beta[2]) / se_prog), df=dof_reg))
+                    row["inter_gene_cor"] = float(rho)
+                    row["vif"] = float(vif)
                 row["regression_beta"] = float(beta[2])
-                row["regression_se"] = float(se[2])
-                row["regression_p"] = float(pval[2])
+                row["regression_se"] = se_prog
+                row["regression_p"] = p_prog
                 row["regression_logfc_beta"] = float(beta[1])
-                reg_p = float(pval[2])
+                reg_p = p_prog
             else:
                 row["regression_beta"] = np.nan
                 row["regression_se"] = np.nan
@@ -879,6 +1205,29 @@ def program_mechanism_induction_matched(
                 row["nearest_median_delta"] = np.nan
                 row["nearest_mean_delta"] = np.nan
                 row["nearest_p"] = np.nan
+
+        # Flag discordance when both OLS regression and nearest-logFC matching run
+        if "regression" in methods_set and "nearest" in methods_set:
+            both_fin = np.isfinite(reg_p) and np.isfinite(nn_p)
+            if both_fin:
+                reg_sig = reg_p < 0.05
+                nn_sig = nn_p < 0.05
+                same_dir = (row.get("regression_beta", 0.0) * row.get("nearest_median_delta", 0.0)) >= 0
+                concordant = (reg_sig == nn_sig) and same_dir
+                row["methods_concordant"] = bool(concordant)
+                if not concordant:
+                    logger.warning(
+                        "program_mechanism_induction_matched: program %r shows discordance between "
+                        "OLS regression (beta=%.3f, p=%.3g) and nearest-logFC matching "
+                        "(median_delta=%.3f, p=%.3g). Inspect abundance/non-linearity before claiming significance.",
+                        name,
+                        row.get("regression_beta", np.nan),
+                        reg_p,
+                        row.get("nearest_median_delta", np.nan),
+                        nn_p,
+                    )
+            else:
+                row["methods_concordant"] = np.nan
 
         # Prefer regression effect for direction; fall back to nearest delta.
         effect = row.get("regression_beta", np.nan)
@@ -920,3 +1269,151 @@ def program_mechanism_induction_matched(
     sig = out["significant"].fillna(False).to_numpy(bool)
     out.loc[~sig, "direction"] = "ns"
     return out.sort_values("preferred_p", na_position="last").reset_index(drop=True)
+
+
+def program_mechanism_sample_level(
+    adata: Any,
+    gene_sets: Mapping[str, Sequence[str]],
+    *,
+    groupby: str = "condition",
+    target_group: str = "Disease",
+    reference_group: str = "Control",
+    sample_col: str,
+    midpoint: float = 0.5,
+    layer_size_factors: bool = True,
+    pseudocount: float = 0.5,
+    min_genes: int = 5,
+    min_cells: int = 10,
+    min_counts: int = 100,
+    alpha: float = 0.05,
+    gene_signs: Mapping[str, float] | pd.Series | None = None,
+) -> pd.DataFrame:
+    """Sample-level program mechanism test (immune to inter-gene correlation).
+
+    Aggregates ``unspliced`` and ``spliced`` counts per biological replicate
+    (``sample_col``), applies layer-specific size factors, computes one scalar
+    program score per sample (mean over program genes of
+    ``sign_g * (log(U + 0.5) - midpoint * log(S + 0.5))``), and compares target
+    vs reference samples via a two-sample Welch t-test.
+
+    Because the unit of replication is the biological sample rather than the gene,
+    inter-gene correlation cannot inflate Type I error.
+    """
+    from scipy import sparse
+
+    from .._velocity import _normalize_layer_independently
+
+    if sample_col not in adata.obs.columns:
+        raise KeyError(f"sample_col={sample_col!r} not in adata.obs")
+    if groupby not in adata.obs.columns:
+        raise KeyError(f"groupby={groupby!r} not in adata.obs")
+    if "spliced" not in adata.layers or "unspliced" not in adata.layers:
+        raise ValueError("Both 'spliced' and 'unspliced' layers are required.")
+
+    _warn_gene_set_mapping(adata.var_names, gene_sets, context="program_mechanism_sample_level")
+
+    pb = _pseudobulk_with_layers(
+        adata,
+        sample_col=sample_col,
+        groupby=groupby,
+        layers=("spliced", "unspliced"),
+        min_cells=min_cells,
+        min_counts=min_counts,
+    )
+    norm_groups = pb.obs[groupby].map(_normalize_group_label).to_numpy()
+    t_norm = _normalize_group_label(target_group)
+    r_norm = _normalize_group_label(reference_group)
+    t_mask = norm_groups == t_norm
+    r_mask = norm_groups == r_norm
+    n_t = int(np.sum(t_mask))
+    n_r = int(np.sum(r_mask))
+    if n_t < 2 or n_r < 2:
+        raise ValueError(
+            f"program_mechanism_sample_level requires >= 2 samples per group "
+            f"(got target={n_t}, reference={n_r})."
+        )
+
+    U = pb.layers["unspliced"]
+    S = pb.layers["spliced"]
+    U_arr = np.asarray(U.toarray() if sparse.issparse(U) else U, dtype=float)
+    S_arr = np.asarray(S.toarray() if sparse.issparse(S) else S, dtype=float)
+    if layer_size_factors:
+        U_arr = _normalize_layer_independently(U_arr)
+        S_arr = _normalize_layer_independently(S_arr)
+
+    pc = max(float(pseudocount), 1e-8)
+    yU = np.log(np.maximum(U_arr, 0.0) + pc)
+    yS = np.log(np.maximum(S_arr, 0.0) + pc)
+    # Per-sample, per-gene log2 contrast score
+    C = (yU - float(midpoint) * yS) / np.log(2.0)
+
+    # Optional per-gene direction signs (+1 up, -1 down) so mixed-direction programs work
+    var_names = pd.Index(pb.var_names)
+    signs = np.ones(len(var_names), dtype=float)
+    if gene_signs is not None:
+        gs = pd.Series(gene_signs).reindex(var_names)
+        signs = np.where(gs < 0, -1.0, 1.0)
+
+    rows: list[dict[str, Any]] = []
+    for name, genes in gene_sets.items():
+        idx = var_names.get_indexer([str(g) for g in dict.fromkeys(genes)])
+        idx = idx[idx >= 0]
+        if idx.size < min_genes:
+            continue
+        scores = np.nanmean(C[:, idx] * signs[idx][None, :], axis=1)
+        st = scores[t_mask]
+        sr = scores[r_mask]
+        t_stat, p_val = stats.ttest_ind(st, sr, equal_var=False, nan_policy="omit")
+        diff = float(np.nanmean(st) - np.nanmean(sr))
+        rows.append(
+            {
+                "program": name,
+                "n_genes": int(idx.size),
+                "n_target_samples": n_t,
+                "n_reference_samples": n_r,
+                "target_mean": float(np.nanmean(st)),
+                "reference_mean": float(np.nanmean(sr)),
+                "delta_score": diff,
+                "t_stat": float(t_stat) if np.isfinite(t_stat) else np.nan,
+                "p_value": float(p_val) if np.isfinite(p_val) else np.nan,
+            }
+        )
+
+    cols = [
+        "program",
+        "n_genes",
+        "n_target_samples",
+        "n_reference_samples",
+        "target_mean",
+        "reference_mean",
+        "delta_score",
+        "t_stat",
+        "p_value",
+        "fdr",
+        "significant",
+        "direction",
+    ]
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return pd.DataFrame(columns=cols)
+
+    p = out["p_value"].to_numpy(float)
+    fin = np.isfinite(p)
+    fdr = np.full(len(p), np.nan)
+    if fin.any():
+        pf = p[fin]
+        order = np.argsort(pf)
+        ranked = pf[order]
+        m = len(pf)
+        fdr_sorted = np.minimum.accumulate((ranked * m / np.arange(1, m + 1))[::-1])[::-1]
+        fdr_f = np.empty(m)
+        fdr_f[order] = np.clip(fdr_sorted, 0.0, 1.0)
+        fdr[fin] = fdr_f
+    out["fdr"] = fdr
+    out["significant"] = out["fdr"] < alpha
+    out["direction"] = np.where(
+        ~out["significant"] | (out["delta_score"] == 0),
+        "ns",
+        np.where(out["delta_score"] > 0, "transcription-driven", "stabilization-driven"),
+    )
+    return out.sort_values("p_value", na_position="last").reset_index(drop=True)

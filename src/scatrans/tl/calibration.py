@@ -46,7 +46,7 @@ from .._utils import _normalize_group_label
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
-__all__ = ["program_mechanism_permutation_calibrated"]
+__all__ = ["program_mechanism_permutation_calibrated", "program_mechanism_bootstrap"]
 
 
 def _shuffle_within_blocks(
@@ -492,7 +492,20 @@ def program_mechanism_permutation_calibrated(
             raise KeyError(f"{support_col!r} missing from the partition gene table")
         return res, pd.to_numeric(gt[support_col], errors="coerce")
 
-    observed_res, observed = _run(adata)
+    # When sample IDs are reused across conditions under unpaired permutation (e.g.
+    # rep1/rep2/rep3 in both groups), pin the composite ``condition::sample`` IDs into
+    # sample_col on the working copy so permuted replicates never collide and merge
+    # (which would drop n_samples < 3 and silently switch pseudobulk -> cell-level).
+    work_adata = adata
+    if permute_unit_eff == "sample" and sample_col is not None and unit_ids is not None and unit_ids is not samples:
+        work_adata = adata.copy()
+        work_adata.obs[sample_col] = pd.Series(
+            [str(u) if u is not None else str(s) for u, s in zip(unit_ids, samples)],
+            index=work_adata.obs_names,
+            dtype=object,
+        )
+
+    observed_res, observed = _run(work_adata)
 
     # DE-selected membership is taken once, from the observed run, then frozen: letting it
     # vary per replicate would put DE-selection noise into the null instead of the
@@ -541,7 +554,7 @@ def program_mechanism_permutation_calibrated(
     rng = np.random.default_rng(random_state)
     null: dict[str, list[float]] = {k: [] for k in programs}
     n_failed = 0
-    perm_ad = adata.copy()
+    perm_ad = work_adata.copy()
     for i in range(n_perm):
         # Preserve original label dtype/representation; only order changes.
         if permute_unit_eff == "paired_sample":
@@ -633,4 +646,239 @@ def program_mechanism_permutation_calibrated(
     out.attrs["permute_unit"] = permute_unit_eff
     if n_possible_perms is not None:
         out.attrs["n_possible_permutations"] = int(n_possible_perms)
+    return out
+
+
+def program_mechanism_bootstrap(
+    adata: Any,
+    gene_sets: Mapping[str, Sequence[str]],
+    *,
+    de: pd.DataFrame,
+    groupby: str = "condition",
+    target_group: str = "Disease",
+    reference_group: str = "Control",
+    n_boot: int = 200,
+    random_state: int = 0,
+    sample_col: str | None = None,
+    paired_replicates: bool = False,
+    support_col: str = "transcription_support",
+    min_genes: int = 5,
+    restrict_to_selected: bool = False,
+    ci_level: float = 0.95,
+    **partition_kwargs: Any,
+) -> pd.DataFrame:
+    """Within-condition bootstrap inference for program mechanism contrast.
+
+    Unlike label permutation (which tests the sharp null that target and reference
+    are identical, inflating p-values whenever genes have real DE), within-condition
+    bootstrapping resamples biological replicates (or cells when ``sample_col`` is
+    omitted) *within* each condition. This preserves real DE while estimating the
+    true sampling uncertainty of each program's log2 mechanism support, returning
+    percentile confidence intervals (``ci_low``, ``ci_high``) and a two-sided
+    bootstrap p-value testing ``H0: mean mechanism contrast = 0``.
+    """
+    from scipy import stats as _stats
+
+    from .partition import partition_de_by_mechanism
+
+    if de is None or not isinstance(de, pd.DataFrame):
+        raise TypeError("de must be a precomputed DE DataFrame.")
+    if n_boot < 10:
+        raise ValueError("n_boot must be >= 10")
+    if not (0.0 < float(ci_level) < 1.0):
+        raise ValueError("ci_level must be strictly between 0 and 1.")
+    if groupby not in adata.obs:
+        raise KeyError(f"groupby={groupby!r} not in adata.obs")
+    if sample_col is not None and sample_col not in adata.obs:
+        raise KeyError(f"sample_col={sample_col!r} not in adata.obs")
+
+    target_norm = _normalize_group_label(target_group)
+    reference_norm = _normalize_group_label(reference_group)
+    labels = np.asarray(adata.obs[groupby].values)
+    norm_labels = pd.Series(labels).map(_normalize_group_label).to_numpy()
+    t_idx_all = np.flatnonzero(norm_labels == target_norm)
+    r_idx_all = np.flatnonzero(norm_labels == reference_norm)
+    if t_idx_all.size < 2 or r_idx_all.size < 2:
+        raise ValueError("Both target and reference groups need at least 2 observations.")
+
+    kw = {
+        **partition_kwargs,
+        "groupby": groupby,
+        "target_group": target_group,
+        "reference_group": reference_group,
+        "de": de,
+        "paired_replicates": paired_replicates,
+    }
+    if sample_col is not None:
+        kw["sample_col"] = sample_col
+
+    observed_res = partition_de_by_mechanism(adata, **kw)
+    gt = observed_res.gene_table
+    if support_col not in gt:
+        raise KeyError(f"{support_col!r} missing from partition gene table")
+    observed = pd.to_numeric(gt[support_col], errors="coerce")
+
+    selected_index = None
+    if restrict_to_selected:
+        sel = getattr(observed_res, "selected", None)
+        if sel is None or not len(sel):
+            raise ValueError("restrict_to_selected=True but no genes were selected.")
+        selected_index = set(sel.index)
+
+    programs: dict[str, list[str]] = {}
+    for name, genes in gene_sets.items():
+        present = [g for g in dict.fromkeys(genes) if g in observed.index]
+        present = [g for g in present if np.isfinite(observed.get(g, np.nan))]
+        if selected_index is not None:
+            present = [g for g in present if g in selected_index]
+        if len(present) >= min_genes:
+            programs[name] = present
+
+    cols = [
+        "n_genes",
+        "observed_mean",
+        "boot_mean",
+        "boot_se",
+        "ci_low",
+        "ci_high",
+        "z_boot",
+        "p_boot",
+        "n_boot_effective",
+    ]
+    if not programs:
+        return pd.DataFrame(columns=cols)
+
+    obs_mean = {k: float(observed.loc[v].mean()) for k, v in programs.items()}
+
+    # Build resampling units (paired donors, unpaired samples, or cells within each group)
+    boot_unit = "cell"
+    t_sample_cells: list[np.ndarray] = []
+    r_sample_cells: list[np.ndarray] = []
+    paired_donor_cells: list[tuple[np.ndarray, np.ndarray]] = []
+    if sample_col is not None:
+        samples = np.asarray(adata.obs[sample_col].values)
+        if paired_replicates:
+            t_map: dict[Any, list[int]] = {}
+            r_map: dict[Any, list[int]] = {}
+            for i in t_idx_all:
+                t_map.setdefault(samples[i], []).append(int(i))
+            for i in r_idx_all:
+                r_map.setdefault(samples[i], []).append(int(i))
+            for d in t_map:
+                if d in r_map:
+                    paired_donor_cells.append((np.asarray(t_map[d]), np.asarray(r_map[d])))
+            if len(paired_donor_cells) >= 2:
+                boot_unit = "paired_sample"
+        if boot_unit != "paired_sample":
+            t_map2: dict[Any, list[int]] = {}
+            r_map2: dict[Any, list[int]] = {}
+            for i in t_idx_all:
+                t_map2.setdefault(samples[i], []).append(int(i))
+            for i in r_idx_all:
+                r_map2.setdefault(samples[i], []).append(int(i))
+            t_sample_cells = [np.asarray(v) for v in t_map2.values() if v]
+            r_sample_cells = [np.asarray(v) for v in r_map2.values() if v]
+            if len(t_sample_cells) >= 2 and len(r_sample_cells) >= 2:
+                boot_unit = "sample"
+
+    rng = np.random.default_rng(random_state)
+    boot_vals: dict[str, list[float]] = {k: [] for k in programs}
+    n_failed = 0
+
+    for _b in range(n_boot):
+        if boot_unit == "paired_sample":
+            draw = rng.integers(0, len(paired_donor_cells), size=len(paired_donor_cells))
+            idx_list = []
+            new_sids = []
+            for j, d_idx in enumerate(draw):
+                tc, rc = paired_donor_cells[int(d_idx)]
+                idx_list.append(tc)
+                idx_list.append(rc)
+                new_sids.extend([f"boot_d{j}"] * (len(tc) + len(rc)))
+            sel_obs = np.concatenate(idx_list)
+            sub = adata[sel_obs].copy()
+            sub.obs_names_make_unique()
+            if sample_col is not None:
+                sub.obs[sample_col] = np.asarray(new_sids, dtype=object)
+        elif boot_unit == "sample":
+            dt = rng.integers(0, len(t_sample_cells), size=len(t_sample_cells))
+            dr = rng.integers(0, len(r_sample_cells), size=len(r_sample_cells))
+            idx_list = []
+            new_sids = []
+            for j, s_idx in enumerate(dt):
+                cells = t_sample_cells[int(s_idx)]
+                idx_list.append(cells)
+                new_sids.extend([f"boot_t{j}"] * len(cells))
+            for j, s_idx in enumerate(dr):
+                cells = r_sample_cells[int(s_idx)]
+                idx_list.append(cells)
+                new_sids.extend([f"boot_r{j}"] * len(cells))
+            sel_obs = np.concatenate(idx_list)
+            sub = adata[sel_obs].copy()
+            sub.obs_names_make_unique()
+            if sample_col is not None:
+                sub.obs[sample_col] = np.asarray(new_sids, dtype=object)
+        else:
+            st = rng.choice(t_idx_all, size=t_idx_all.size, replace=True)
+            sr = rng.choice(r_idx_all, size=r_idx_all.size, replace=True)
+            sub = adata[np.concatenate([st, sr])].copy()
+            sub.obs_names_make_unique()
+
+        try:
+            res_b = partition_de_by_mechanism(sub, **kw)
+            sup_b = pd.to_numeric(res_b.gene_table[support_col], errors="coerce")
+        except Exception:
+            n_failed += 1
+            continue
+
+        for k, v in programs.items():
+            vals = sup_b.reindex(v).to_numpy(dtype=float)
+            boot_vals[k].append(float(np.nanmean(vals)) if np.any(np.isfinite(vals)) else np.nan)
+
+    alpha_tail = 0.5 * (1.0 - float(ci_level))
+    rows = []
+    for k, v in programs.items():
+        arr = np.asarray([x for x in boot_vals[k] if np.isfinite(x)], dtype=float)
+        n_eff = int(arr.size)
+        o = obs_mean[k]
+        if n_eff < 2:
+            rows.append(
+                {
+                    "program": k,
+                    "n_genes": len(v),
+                    "observed_mean": o,
+                    "boot_mean": np.nan,
+                    "boot_se": np.nan,
+                    "ci_low": np.nan,
+                    "ci_high": np.nan,
+                    "z_boot": np.nan,
+                    "p_boot": np.nan,
+                    "n_boot_effective": n_eff,
+                }
+            )
+            continue
+        b_mean = float(np.mean(arr))
+        b_se = float(np.std(arr, ddof=1))
+        ci_lo, ci_hi = np.quantile(arr, [alpha_tail, 1.0 - alpha_tail])
+        z_b = o / b_se if (np.isfinite(b_se) and b_se > 0) else np.nan
+        p_b = float(2.0 * _stats.norm.sf(abs(z_b))) if np.isfinite(z_b) else np.nan
+        rows.append(
+            {
+                "program": k,
+                "n_genes": len(v),
+                "observed_mean": o,
+                "boot_mean": b_mean,
+                "boot_se": b_se,
+                "ci_low": float(ci_lo),
+                "ci_high": float(ci_hi),
+                "z_boot": float(z_b) if np.isfinite(z_b) else np.nan,
+                "p_boot": p_b,
+                "n_boot_effective": n_eff,
+            }
+        )
+    out = pd.DataFrame(rows).set_index("program")
+    out.attrs["n_boot_requested"] = n_boot
+    out.attrs["n_boot_failed"] = n_failed
+    out.attrs["boot_unit"] = boot_unit
+    out.attrs["ci_level"] = float(ci_level)
     return out

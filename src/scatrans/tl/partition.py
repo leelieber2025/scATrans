@@ -29,6 +29,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ..qc import regime_diagnosis
@@ -41,6 +42,7 @@ from .mechanism import (
     annotate_mechanism_class,
     program_mechanism,
     program_mechanism_induction_matched,
+    program_mechanism_sample_level,
 )
 from .nascent import (
     REPRO_COL,
@@ -113,6 +115,7 @@ class PartitionResult:
             for k in (
                 "transcription-driven",
                 "stabilization-driven",
+                "destabilization-driven",
                 "ambiguous",
                 "unclassified_down",
                 "unknown",
@@ -314,6 +317,26 @@ def _resolve_de_membership(
     return sel.index, de_source, de_diag, sel_frame
 
 
+def _split_count_matrix(mat: Any, p: float, rng: np.random.Generator) -> tuple[Any, Any]:
+    """Binomially split an integer count matrix into two independent halves."""
+    from scipy import sparse
+
+    if sparse.issparse(mat):
+        m = mat.tocsr().copy()
+        data = np.rint(np.maximum(m.data, 0.0)).astype(np.int64)
+        d1 = rng.binomial(data, p).astype(m.dtype, copy=False)
+        d2 = (data - d1).astype(m.dtype, copy=False)
+        m1 = sparse.csr_matrix((d1, m.indices.copy(), m.indptr.copy()), shape=m.shape)
+        m2 = sparse.csr_matrix((d2, m.indices.copy(), m.indptr.copy()), shape=m.shape)
+        m1.eliminate_zeros()
+        m2.eliminate_zeros()
+        return m1, m2
+    arr = np.rint(np.maximum(np.asarray(mat, dtype=float), 0.0)).astype(np.int64)
+    a1 = rng.binomial(arr, p).astype(float, copy=False)
+    a2 = (arr - a1).astype(float, copy=False)
+    return a1, a2
+
+
 def partition_de_by_mechanism(
     adata: Any,
     groupby: str = "condition",
@@ -327,14 +350,25 @@ def partition_de_by_mechanism(
     sample_col: str | None = None,
     organism: str = "mouse",
     gamma_method: str | None = None,
+    residual_scale: str = "log",
+    layer_size_factors: bool = True,
+    contrast_midpoint: float = 0.5,
+    stratify_by: str | None = None,
+    paired_replicates: bool = False,
+    pb_use_total_for_x: bool = False,
+    count_split: bool = False,
+    count_split_p: float = 0.5,
+    count_split_seed: int = 0,
     padj_cutoff: float = 0.05,
     logfc_cutoff: float = PARTITION_LOGFC_CUTOFF,
     logfc_direction: str = "up",
     add_nascent_score: bool = False,
     class_threshold: float | None = None,
     uncertainty_z_threshold: float | None = 1.96,
+    classify_downregulated: bool = True,
+    post_stimulation_hours: float | None = None,
     mechanism_preset: str | None = None,
-    flag_induction_confound: bool = True,
+    flag_induction_confound: bool | None = None,
     induction_confound_penalty: str = "graded",
     suppress_hard_labels_when_unreliable: bool = True,
     min_reliability_for_hard_labels: float = 0.05,
@@ -464,21 +498,69 @@ def partition_de_by_mechanism(
             sample_col,
         )
 
+    # Optional count splitting: thin U and S into two independent binomial halves so DE
+    # gene selection (half 1) is statistically independent of mechanism contrast estimation
+    # (half 2), eliminating post-selection winner's-curse bias on S.
+    adata_for_mech = adata
+    de_eff = de
+    if count_split:
+        import numpy as np
+
+        if not (0.0 < float(count_split_p) < 1.0):
+            raise ValueError("count_split_p must be strictly between 0 and 1.")
+        rng_cs = np.random.default_rng(count_split_seed)
+        adata_de_half = adata.copy()
+        adata_mech_half = adata.copy()
+        for ly in ("spliced", "unspliced", "mature", "nascent", "ambiguous"):
+            if ly in adata.layers:
+                h1, h2 = _split_count_matrix(adata.layers[ly], float(count_split_p), rng_cs)
+                adata_de_half.layers[ly] = h1
+                adata_mech_half.layers[ly] = h2
+        if "spliced" in adata_de_half.layers:
+            adata_de_half.X = adata_de_half.layers["spliced"].copy()
+            adata_mech_half.X = adata_mech_half.layers["spliced"].copy()
+        elif "mature" in adata_de_half.layers:
+            adata_de_half.X = adata_de_half.layers["mature"].copy()
+            adata_mech_half.X = adata_mech_half.layers["mature"].copy()
+        if isinstance(de, str) and de.lower() == _BUILTIN_DE:
+            _, de_half_df = differential_expression(
+                adata_de_half,
+                groupby=groupby,
+                target_group=target_group,
+                reference_group=reference_group,
+                sample_col=sample_col,
+                **(dict(de_kwargs or {})),
+            )
+            de_eff = de_half_df
+        adata_for_mech = adata_mech_half
+
     adata_res, _significant, all_results = active_score_simple(
-        adata,
+        adata_for_mech,
         groupby=groupby,
         target_group=target_group,
         reference_group=reference_group,
         sample_col=sample_col,
         organism=organism,
         gamma_method=gamma_method,
+        residual_scale=residual_scale,
+        layer_size_factors=layer_size_factors,
+        contrast_midpoint=contrast_midpoint,
+        stratify_by=stratify_by,
+        paired_replicates=paired_replicates,
+        pb_use_total_for_x=pb_use_total_for_x,
         show_plot=show_plot,
-        _skip_de=isinstance(de, pd.DataFrame),
+        _skip_de=isinstance(de_eff, pd.DataFrame),
     )
 
-    # Reliability diagnostic. If it raises, use reliability=0.5 rather than 1.0.
+    # Reliability diagnostic restricted to contrast groups + group/sample imbalance checks.
     try:
-        regime = regime_diagnosis(adata_res)
+        regime = regime_diagnosis(
+            adata_res,
+            groupby=groupby,
+            target_group=target_group,
+            reference_group=reference_group,
+            sample_col=sample_col,
+        )
     except Exception as exc:  # noqa: BLE001 — diagnostic is optional but expected
         logger.warning("regime_diagnosis failed; using cautious reliability=0.5: %s", exc)
         regime = {"reliability": 0.5, "regime": "unknown", "error": str(exc)}
@@ -487,7 +569,7 @@ def partition_de_by_mechanism(
     selected_idx, de_source, de_diag, de_stats = _resolve_de_membership(
         adata_res,
         all_results,
-        de,
+        de_eff,
         groupby=groupby,
         target_group=target_group,
         reference_group=reference_group,
@@ -539,6 +621,8 @@ def partition_de_by_mechanism(
         all_results,
         class_threshold=class_threshold,
         uncertainty_z_threshold=uncertainty_z_threshold,
+        classify_downregulated=classify_downregulated,
+        post_stimulation_hours=post_stimulation_hours,
         preset=mechanism_preset,
         reliability=reliability,
         suppress_hard_labels_when_unreliable=suppress_hard_labels_when_unreliable,
@@ -571,6 +655,11 @@ def partition_de_by_mechanism(
                 gene_sets,
                 restrict_index=restrict,
                 min_genes=program_min_genes,
+                adata=adata_res,
+                groupby=groupby,
+                target_group=target_group,
+                reference_group=reference_group,
+                sample_col=sample_col,
             )
             programs_meta = {
                 "status": "ok" if len(programs) else "empty",
@@ -598,6 +687,11 @@ def partition_de_by_mechanism(
                     methods=induction_matched_methods,
                     padj_cutoff=padj_cutoff,
                     logfc_min=0.0,
+                    adata=adata_res,
+                    groupby=groupby,
+                    target_group=target_group,
+                    reference_group=reference_group,
+                    sample_col=sample_col,
                 )
                 programs_im_meta = {
                     "status": "ok" if programs_im is not None and len(programs_im) else "empty",

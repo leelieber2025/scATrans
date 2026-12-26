@@ -37,6 +37,7 @@ from .._utils import (
     _pseudobulk_with_layers,
     _record_scatrans_history,
     _resolve_aligned_raw_counts,
+    _safe_add_matrices,
     _score_direction_effect,
     _subset_obs_mask,
     _validate_group_contrast,
@@ -45,7 +46,11 @@ from .._utils import (
     comb,
 )
 from .._utils import _fit_huber_bias_correction as fit_huber_bias_correction
-from .._velocity import _compute_moments_velocity_delta, _compute_velocity_delta
+from .._velocity import (
+    _compute_log_us_contrast,
+    _compute_moments_velocity_delta,
+    _compute_velocity_delta,
+)
 from ._common import (
     HEURISTIC_FILTER_DEFAULTS,
     PSEUDOBULK_FILTER_DEFAULTS,
@@ -95,8 +100,15 @@ def active_score(
     min_cells: int = 10,
     min_counts: int = 1000,
     pb_x_layer: str = "spliced",
-    pb_use_total_for_x: bool = True,
+    pb_use_total_for_x: bool = False,
     min_total_counts: int = 50,
+    min_unspliced_counts: int | None = None,
+    min_spliced_counts: int | None = None,
+    residual_scale: str = "log",
+    layer_size_factors: bool = True,
+    contrast_midpoint: float = 0.5,
+    stratify_by: str | None = None,
+    kb_include_ambiguous: bool = True,
     random_seed: int = 42,
     show_plot: bool = False,
     auto_adjust_n_perm: bool = True,
@@ -352,6 +364,14 @@ def active_score(
 
     if min_total_counts < 0:
         raise ValueError("min_total_counts must be non-negative.")
+    if min_unspliced_counts is not None and min_unspliced_counts < 0:
+        raise ValueError("min_unspliced_counts must be non-negative or None.")
+    if min_spliced_counts is not None and min_spliced_counts < 0:
+        raise ValueError("min_spliced_counts must be non-negative or None.")
+    if residual_scale not in {"log", "linear"}:
+        raise ValueError("residual_scale must be 'log' or 'linear'.")
+    if not (0.0 < float(contrast_midpoint) < 1.0):
+        raise ValueError("contrast_midpoint must be strictly between 0 and 1.")
 
     if perm_de_backend not in {"fast", "same"}:
         raise ValueError("perm_de_backend must be 'fast' or 'same'.")
@@ -472,15 +492,25 @@ def active_score(
     # ====================== LAYER NAME HANDLING (kb_python support) ======================
     available_layers = list(adata_input.layers.keys())
 
+    kb_auto_detected = False
     if spliced_layer not in available_layers or unspliced_layer not in available_layers:
         if "mature" in available_layers and "nascent" in available_layers:
-            logger.warning(
-                "Standard 'spliced'/'unspliced' layers not found in adata.layers. "
-                "Auto-detected kb_python layers → using 'mature' as spliced (mature mRNA) "
-                "and 'nascent' as unspliced (nascent pre-mRNA). "
-                "All internal processing will use standard names after remapping. "
-                "You can override with spliced_layer= / unspliced_layer= if needed."
-            )
+            kb_auto_detected = True
+            if kb_include_ambiguous and "ambiguous" in available_layers:
+                logger.warning(
+                    "Standard 'spliced'/'unspliced' layers not found in adata.layers. "
+                    "Auto-detected kb_python layers → using 'mature + ambiguous' as spliced "
+                    "(per kallisto/bustools joint modeling convention) and 'nascent' as unspliced. "
+                    "Pass kb_include_ambiguous=False or explicit spliced_layer=/unspliced_layer= to override."
+                )
+            else:
+                logger.warning(
+                    "Standard 'spliced'/'unspliced' layers not found in adata.layers. "
+                    "Auto-detected kb_python layers → using 'mature' as spliced (mature mRNA) "
+                    "and 'nascent' as unspliced (nascent pre-mRNA). "
+                    "All internal processing will use standard names after remapping. "
+                    "You can override with spliced_layer= / unspliced_layer= if needed."
+                )
             spliced_layer = "mature"
             unspliced_layer = "nascent"
         else:
@@ -517,13 +547,24 @@ def active_score(
         and spliced_layer in adata.layers
         and unspliced_layer in adata.layers
     ):
-        adata.layers["spliced"] = _matrix_copy(adata.layers[spliced_layer])
-        adata.layers["unspliced"] = _matrix_copy(adata.layers[unspliced_layer])
-        logger.info(
-            "Layer remapping applied: '%s' → 'spliced', '%s' → 'unspliced' (internal use only)",
-            spliced_layer,
-            unspliced_layer,
-        )
+        if kb_auto_detected and kb_include_ambiguous and "ambiguous" in adata.layers:
+            adata.layers["spliced"] = _safe_add_matrices(
+                adata.layers[spliced_layer], adata.layers["ambiguous"]
+            )
+            adata.layers["unspliced"] = _matrix_copy(adata.layers[unspliced_layer])
+            logger.info(
+                "Layer remapping applied: '%s + ambiguous' → 'spliced', '%s' → 'unspliced' (internal use only)",
+                spliced_layer,
+                unspliced_layer,
+            )
+        else:
+            adata.layers["spliced"] = _matrix_copy(adata.layers[spliced_layer])
+            adata.layers["unspliced"] = _matrix_copy(adata.layers[unspliced_layer])
+            logger.info(
+                "Layer remapping applied: '%s' → 'spliced', '%s' → 'unspliced' (internal use only)",
+                spliced_layer,
+                unspliced_layer,
+            )
 
     if "spliced" not in adata.layers or "unspliced" not in adata.layers:
         raise ValueError("Both 'spliced' and 'unspliced' layers are required after layer handling.")
@@ -714,11 +755,11 @@ def active_score(
 
     effective_n_jobs = joblib.cpu_count() if n_jobs == -1 else max(1, n_jobs)
 
-    # Resolve automatic gamma_method once is_pseudobulk is known:
-    # cell-level uses empirical_bayes (prior_weight=5 on per-cell means compresses gamma to a
-    # global constant); pseudobulk keeps heuristic_shrink where summed counts >> prior_weight.
+    # Resolve automatic gamma_method: always use empirical_bayes for both cell-level and
+    # pseudobulk (heuristic_shrink shrinks only the reference group asymmetrically, inflating
+    # false-positive labels even on pseudobulk).
     if gamma_method is None or gamma_method == "auto":
-        gamma_method = "heuristic_shrink" if is_pseudobulk else "empirical_bayes"
+        gamma_method = "empirical_bayes"
 
     # ==================== DE ====================
     n_mixed_failed = 0
@@ -954,12 +995,62 @@ def active_score(
             "Add an explicit branch (and overwrite gamma_ref/gamma_info) for new modes."
         )
 
-    # ==================== BIAS CORRECTION (now uses shared implementation) ====================
-    total_us_raw = np.nan_to_num(
-        _matrix_sum_axis0(uns_layer_raw) + _matrix_sum_axis0(spl_layer_raw)
+    # ==================== LOG-SCALE U/S CONTRAST & BIAS CORRECTION ====================
+    total_u_raw = np.nan_to_num(_matrix_sum_axis0(uns_layer_raw))
+    total_s_raw = np.nan_to_num(_matrix_sum_axis0(spl_layer_raw))
+    total_us_raw = total_u_raw + total_s_raw
+
+    if min_unspliced_counts is None:
+        min_u_eff = min(10, max(1, min_total_counts // 5)) if min_total_counts > 0 else 0
+    else:
+        min_u_eff = int(min_unspliced_counts)
+    if min_spliced_counts is None:
+        min_s_eff = min(20, max(1, (min_total_counts * 2) // 5)) if min_total_counts > 0 else 0
+    else:
+        min_s_eff = int(min_spliced_counts)
+
+    valid_expr = (
+        (total_us_raw >= min_total_counts)
+        & (total_u_raw >= min_u_eff)
+        & (total_s_raw >= min_s_eff)
     )
 
-    valid_expr = total_us_raw >= min_total_counts
+    strata_arr: np.ndarray | None = None
+    if stratify_by is not None:
+        if stratify_by not in adata.obs.columns:
+            raise ValueError(f"stratify_by={stratify_by!r} not found in adata.obs.columns")
+        strata_arr = adata.obs[stratify_by].to_numpy()
+
+    pb_sample_ids: np.ndarray | None = None
+    if is_pseudobulk and sample_col is not None and sample_col in adata.obs.columns:
+        pb_sample_ids = adata.obs[sample_col].to_numpy()
+
+    # Compute log-scale U/S contrast with layer-specific normalization, optional
+    # stratification, paired-donor differences, and (for pseudobulk) limma moderated t.
+    log_u_src = uns_layer_raw if is_pseudobulk else velocity_layer_for_perm_uns
+    log_s_src = spl_layer_raw if is_pseudobulk else velocity_layer_for_perm_spl
+    log_contrast = _compute_log_us_contrast(
+        log_u_src,
+        log_s_src,
+        t_mask,
+        r_mask,
+        is_pseudobulk=is_pseudobulk,
+        layer_size_factors=layer_size_factors,
+        midpoint=contrast_midpoint,
+        min_u_counts=float(max(min_u_eff, 1)),
+        min_s_counts=float(max(min_s_eff, 1)),
+        uns_raw_totals=total_u_raw,
+        spl_raw_totals=total_s_raw,
+        strata=strata_arr,
+        sample_ids=pb_sample_ids,
+        paired_replicates=paired_replicates,
+    )
+
+    if residual_scale == "log":
+        delta_velocity = log_contrast["log_us_ratio"]
+        gamma_info["delta_se"] = log_contrast["log_us_ratio_se"]
+        gamma_info["delta_df"] = log_contrast["log_us_ratio_df"]
+        gamma_info["log_contrast"] = log_contrast["diagnostics"]
 
     residual, bias_info = fit_huber_bias_correction(
         delta_velocity,
@@ -975,6 +1066,18 @@ def active_score(
     _write_unspliced_excess_columns(adata.var, delta=delta_velocity, residual=residual)
     if "delta_se" in gamma_info:
         adata.var["unspliced_excess_se"] = gamma_info["delta_se"]
+    if "delta_df" in gamma_info:
+        adata.var["unspliced_excess_df"] = float(gamma_info["delta_df"])
+    adata.var["delta_u"] = log_contrast["delta_u"]
+    adata.var["delta_s"] = log_contrast["delta_s"]
+    adata.var["transcription_fraction"] = log_contrast["transcription_fraction"]
+    if residual_scale == "log":
+        adata.var["mechanism_contrast"] = log_contrast["mechanism_contrast"]
+        adata.var["mechanism_contrast_se"] = log_contrast["mechanism_contrast_se"]
+        adata.var["mechanism_contrast_t"] = log_contrast["mechanism_contrast_t"]
+        adata.var["mechanism_contrast_df"] = float(log_contrast["mechanism_contrast_df"])
+        adata.var["mechanism_contrast_pval"] = log_contrast["mechanism_contrast_pval"]
+    adata.var["total_u_counts"] = total_u_raw
     adata.var["total_us_counts"] = total_us_raw
     adata.var["total_us_counts_raw"] = total_us_raw
     adata.var["total_us_counts_velocity_layer"] = total_us_velocity
@@ -1012,6 +1115,11 @@ def active_score(
 
     velocity_diag: dict[str, Any] = {
         "source": velocity_source,
+        "residual_scale": residual_scale,
+        "layer_size_factors": bool(layer_size_factors),
+        "contrast_midpoint": float(contrast_midpoint),
+        "min_unspliced_counts": int(min_u_eff),
+        "log_contrast": log_contrast["diagnostics"],
         "n_genes_with_finite_delta": int(np.isfinite(delta_velocity).sum()),
         "effective_gamma_exposed": bool(show_effective_gamma),
         "gamma_method": gamma_method,
@@ -1360,8 +1468,16 @@ def active_score(
                 adata=adata,
                 X_features=X_features,
                 valid_feat=valid_feat,
-                velocity_layer_for_perm_uns=velocity_layer_for_perm_uns,
-                velocity_layer_for_perm_spl=velocity_layer_for_perm_spl,
+                velocity_layer_for_perm_uns=(
+                    uns_layer_raw if (is_pseudobulk and residual_scale == "log") else velocity_layer_for_perm_uns
+                ),
+                velocity_layer_for_perm_spl=(
+                    spl_layer_raw if (is_pseudobulk and residual_scale == "log") else velocity_layer_for_perm_spl
+                ),
+                residual_scale=residual_scale,
+                layer_size_factors=layer_size_factors,
+                min_u_counts=float(max(min_u_eff, 1)),
+                min_s_counts=float(max(min_s_eff, 1)),
                 total_us_raw=total_us_raw,
                 min_total_counts=min_total_counts,
                 weight_fc=weight_fc,
@@ -1479,9 +1595,19 @@ def _finalize_active_score_results(
         UNSPLICED_EXCESS_DELTA_COL,
         UNSPLICED_EXCESS_RESIDUAL_COL,
         "unspliced_excess_se",
+        "unspliced_excess_df",
+        "delta_u",
+        "delta_s",
+        "transcription_fraction",
+        "mechanism_contrast",
+        "mechanism_contrast_se",
+        "mechanism_contrast_t",
+        "mechanism_contrast_df",
+        "mechanism_contrast_pval",
         "logFC",
         "p_val",
         "p_adj",
+        "total_u_counts",
         "total_us_counts",
         "total_us_counts_raw",
         "total_us_counts_velocity_layer",
